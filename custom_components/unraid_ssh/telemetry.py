@@ -35,6 +35,21 @@ def interface_key(name: str) -> str:
     return name.encode('utf-8').hex()
 
 
+_DOCKER_NETWORK_BRIDGE = re.compile(r'br-[0-9a-f]{12}')
+
+
+def docker_internal_interface(name: str) -> bool:
+    """A link Docker creates and destroys on its own: never worth an entity.
+
+    Every container start brings a fresh `veth<random>` and every user network
+    a `br-<network id>`; neither name ever comes back. Entities keyed on them
+    piled up as deleted registry entries in Home Assistant (150 000 after a
+    few months), held in memory for good. They stay in the dashboard
+    attribute, which keeps no history.
+    """
+    return name.startswith('veth') or _DOCKER_NETWORK_BRIDGE.fullmatch(name) is not None
+
+
 def _cpu(text):
     out = {}
     boot = None

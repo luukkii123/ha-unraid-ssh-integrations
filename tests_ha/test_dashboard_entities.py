@@ -62,3 +62,30 @@ async def test_dashboard_names_are_translated(hass,monkeypatch,tmp_path,language
         assert state(hass,entry,'cpu_power').name=='Example Unraid '+want
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
+
+
+def _churn(snap,round_):
+    """One poll after Docker restarted everything: new veth and network bridge, same container names."""
+    links=({'id':'6574682e30','name':'eth.0','rx_bytes_s':100,'tx_bytes_s':200},
+           {'id':f'veth{round_:07x}'.encode().hex(),'name':f'veth{round_:07x}','rx_bytes_s':1,'tx_bytes_s':1},
+           {'id':f'br-{round_:012x}'.encode().hex(),'name':f'br-{round_:012x}','rx_bytes_s':1,'tx_bytes_s':1})
+    telemetry=replace(dashboard(),interfaces=links,known_ids={'dash_interfaces':tuple(row['id'] for row in links),'dash_smart':('disk1',)})
+    containers=tuple(replace(c,state='running' if round_%2 else 'exited',image=f'{c.image}:{round_}') for c in snap.containers)
+    return replace(snap,telemetry=telemetry,containers=containers)
+
+
+async def test_docker_churn_creates_no_registry_entries(hass,monkeypatch,tmp_path):
+    entry,snap=await setup_dashboard(hass,monkeypatch,tmp_path)
+    try:
+        coordinator=entry.runtime_data.coordinator
+        coordinator.async_set_updated_data(_churn(snap,1))
+        await hass.async_block_till_done()
+        before=set(own_entities(hass,entry))
+        assert not [key for key in before if bytes('veth','utf-8').hex() in key or bytes('br-','utf-8').hex() in key]
+        assert '_net_rx_6574682e30' in before
+        for round_ in range(2,6):
+            coordinator.async_set_updated_data(_churn(snap,round_))
+            await hass.async_block_till_done()
+        assert set(own_entities(hass,entry))==before
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)

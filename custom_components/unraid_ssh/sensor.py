@@ -43,6 +43,7 @@ from .model import (
     is_board_chip,
 )
 from .parse import HwSensor, sensor_key, temp_plausible
+from .telemetry import docker_internal_interface
 
 
 class UpdateQueueSensor(UnraidEntity, SensorEntity):
@@ -500,6 +501,8 @@ def _plan_dashboard(coordinator,snapshot,server):
     for identifier in sorted(keys):
         row=_interface(snapshot,identifier)
         name=row['name'] if row else bytes.fromhex(identifier).decode('utf-8')
+        if docker_internal_interface(name):
+            continue
         for direction in ("rx","tx"):
             key=f"net_{direction}_{identifier}"
             desc=UnraidSensorDescription(key="net_"+direction,native_unit_of_measurement="B/s",

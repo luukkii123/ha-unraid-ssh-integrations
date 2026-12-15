@@ -219,3 +219,47 @@ async def test_a_foreign_device_is_never_removable(hass, monkeypatch, tmp_path):
         assert can_remove_device(entry, foreign) is False
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
+
+
+VETH = '_net_rx_' + 'veth1a2b3c4'.encode().hex()
+BRIDGE = '_net_tx_' + 'br-0123456789ab'.encode().hex()
+ETH = '_net_rx_' + 'eth0'.encode().hex()
+
+
+def deleted_suffixes(hass, entry):
+    return {item.unique_id.removeprefix(entry.entry_id) for item in er.async_get(hass).deleted_entities.values()
+            if item.config_entry_id == entry.entry_id}
+
+
+async def test_setup_forgets_deleted_docker_interface_entities(hass, monkeypatch, tmp_path):
+    """Leftovers of 0.10 and older: gone at setup, everything else kept."""
+    hass.config.config_dir = str(tmp_path)
+    entry, _, _ = legacy(hass)
+    registry = er.async_get(hass)
+    other = next(e for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != entry.entry_id)
+    for owner, suffix in ((entry, VETH), (entry, BRIDGE), (entry, ETH), (entry, '_container_gone'), (other, VETH)):
+        item = registry.async_get_or_create('sensor', DOMAIN, owner.entry_id + suffix, config_entry=owner)
+        registry.async_remove(item.entity_id)
+    await load(hass, monkeypatch, entry, inventory())
+    try:
+        assert deleted_suffixes(hass, entry) >= {ETH, '_container_gone'}
+        assert not deleted_suffixes(hass, entry) & {VETH, BRIDGE}
+        assert any(item.unique_id == other.entry_id + VETH for item in registry.deleted_entities.values())
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_pruned_docker_interface_entity_leaves_no_deleted_entry(hass, monkeypatch, tmp_path, freezer):
+    """A veth sensor from 0.10 is removed after grace and not remembered."""
+    hass.config.config_dir = str(tmp_path)
+    entry, _, _ = legacy(hass)
+    er.async_get(hass).async_get_or_create('sensor', DOMAIN, entry.entry_id + VETH, config_entry=entry)
+    await load(hass, monkeypatch, entry, inventory())
+    try:
+        await poll(hass, entry, inventory())
+        freezer.tick(STALE_GRACE * 2)
+        await poll(hass, entry, inventory())
+        assert VETH not in own_entities(hass, entry)
+        assert VETH not in deleted_suffixes(hass, entry)
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)

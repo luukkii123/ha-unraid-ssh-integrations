@@ -161,3 +161,10 @@ def test_malformed_streams_are_isolated_and_never_break_the_main_snapshot(payloa
     assert data.telemetry.shares[0]['streams'] is None
     assert 'dash_streams' in data.telemetry.failed
     assert data.memory is not None
+
+
+def test_docker_internal_interfaces_are_recognised_by_name():
+    for name in ('veth1a2b3c4','vethd00d','br-0123456789ab'):
+        assert telemetry.docker_internal_interface(name)
+    for name in ('eth0','br0','bond0','docker0','shim-br0','virbr0','vnet0','br-lan','br-0123456789abc','lo'):
+        assert not telemetry.docker_internal_interface(name)

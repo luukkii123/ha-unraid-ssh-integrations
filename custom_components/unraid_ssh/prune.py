@@ -27,6 +27,7 @@ from .const import DOMAIN, STALE_GRACE
 from .coordinator import UnraidConfigEntry
 from .devices import container_device_suffix, share_device_suffix
 from .model import Snapshot, stack_key
+from .telemetry import docker_internal_interface
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -191,7 +192,50 @@ def async_prune_stale(hass: HomeAssistant, entry: UnraidConfigEntry) -> None:
     minutes = int(STALE_GRACE.total_seconds() // 60)
     for entity_id, _ in removed:
         _LOGGER.info("unraid_ssh: removed %s (absent for %d min)", entity_id, minutes)
+    if removed:
+        async_forget_docker_interfaces(hass, entry)
     _remove_empty_devices(hass, entry, registry)
+
+
+def _docker_interface_suffix(suffix: str) -> bool:
+    """Whether a unique-id suffix is the rate sensor of a Docker-internal link."""
+    for prefix in ("net_rx_", "net_tx_"):
+        if suffix.startswith(prefix):
+            try:
+                name = bytes.fromhex(suffix.removeprefix(prefix)).decode("utf-8")
+            except ValueError:
+                return False
+            return docker_internal_interface(name)
+    return False
+
+
+@callback
+def async_forget_docker_interfaces(hass: HomeAssistant, entry: UnraidConfigEntry) -> int:
+    """Drop the registry's record of our deleted Docker-internal link sensors.
+
+    Home Assistant keeps every removed entity as a deleted entry so that it can
+    restore its settings if the same unique id comes back, and for a config
+    entry that still exists it keeps them forever. A `veth` or `br-<id>` name
+    never comes back, so up to 0.10 every container start left two such
+    entries behind -- 150 000 on the real server, all held in memory and
+    rewritten with every registry save. Only those of this entry are touched.
+    """
+    registry = er.async_get(hass)
+    prefix = entry.entry_id + "_"
+    stale = [
+        key
+        for key, item in registry.deleted_entities.items()
+        if item.platform == DOMAIN
+        and item.config_entry_id == entry.entry_id
+        and item.unique_id.startswith(prefix)
+        and _docker_interface_suffix(item.unique_id.removeprefix(prefix))
+    ]
+    for key in stale:
+        del registry.deleted_entities[key]
+    if stale:
+        registry.async_schedule_save()
+        _LOGGER.info("unraid_ssh: forgot %d deleted Docker-internal interface entities", len(stale))
+    return len(stale)
 
 
 def _remove_empty_devices(hass: HomeAssistant, entry: UnraidConfigEntry, registry: er.EntityRegistry) -> None:

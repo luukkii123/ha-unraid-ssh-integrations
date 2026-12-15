@@ -263,3 +263,18 @@ Der kombinierte synthetische Hängefall endet innerhalb des Pollbudgets und
 hinterlässt keine Worker-Kindprozesse. CI baut die PHP-DOM-Abhängigkeit über
 den eingecheckten Test-Dockerfile. Diese Nachweise enthalten keine Daten einer
 realen Installation.
+
+**15.12.2026 – 0.10.1, keine Entitäten für Docker-interne Netzschnittstellen:**
+Jeder Containerstart erzeugt eine neue `veth*`-, jedes Docker-Netz eine
+`br-<id>`-Schnittstelle; bis 0.10.0 bekam jede davon zwei Ratensensoren, die
+nach der Karenzzeit wieder gelöscht wurden. Home Assistant behält gelöschte
+Entitäten eines bestehenden Eintrags ohne Ablauf (`deleted_entities`); auf dem
+echten Server waren es über 150 000, alle im Speicher. Jetzt: keine Sensoren für
+`veth*` und `br-<12 hex>` (`telemetry.docker_internal_interface`), sie bleiben im
+Dashboard-Attribut. Beim Einrichten und nach jedem Aufräumen verwirft die
+Integration ihre eigenen gelöschten Einträge solcher Schnittstellen
+(`prune.async_forget_docker_interfaces`); andere gelöschte Einträge (Container,
+fremde Einträge) bleiben. Container hingen schon an stabilen Namen
+(Containername bzw. Compose-Dienst/Replika), keine ID. Unique IDs aller übrigen
+Entitäten unverändert. Integrations-Runner 4/4 Suites grün (HA 2026.7.0 und
+2026.9.2); neue Tests vorher rot belegt.

@@ -28,7 +28,7 @@ from .coordinator import (
 )
 from .icon_cache import ContainerIconCache, async_remove_icon_files, async_setup_icon_http
 from .migration import async_reconcile_devices
-from .prune import async_prune_stale, can_remove_device
+from .prune import async_forget_docker_interfaces, async_prune_stale, can_remove_device
 from .ssh import SSHKeyError
 
 _LOGGER = logging.getLogger(__name__)
@@ -72,6 +72,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnraidConfigEntry) -> bo
     # Direct device creation precedes platform translation loading.
     await async_get_translations(hass, hass.config.language, "device", {DOMAIN})
     async_reconcile_devices(hass, entry)
+    async_forget_docker_interfaces(hass, entry)
 
     def reconcile() -> None:
         # Order matters: migration first decides where every entity belongs,
