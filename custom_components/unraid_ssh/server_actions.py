@@ -72,14 +72,14 @@ def server_action_command(action: ServerAction, snapshot: Snapshot) -> str:
     if not isinstance(action,ServerAction):
         raise ServerActionError('invalid_action')
     array=snapshot.array
-    if array is None or 'var' in snapshot.failed or array.md_state not in {'started','stopped'} or array.parity_state in {'unknown','other'}:
+    if array is None or 'var' in snapshot.unconfirmed or array.md_state not in {'started','stopped'} or array.parity_state in {'unknown','other'}:
         raise ServerActionError('unknown_state')
     if action in {ServerAction.SERVER_REBOOT,ServerAction.SERVER_SHUTDOWN}:
         return '/sbin/reboot' if action is ServerAction.SERVER_REBOOT else '/sbin/poweroff'
     if action is ServerAction.ARRAY_START:
         if (array.md_state!='stopped' or array.fs_state!='stopped' or array.config_valid is not True
                 or array.start_mode!='normal' or array.missing_disks!=0 or array.parity_state!='idle'
-                or 'disks' in snapshot.failed or any(d.status in {'missing','not_present','invalid','disabled','new','unknown'} for d in snapshot.disks)):
+                or 'disks' in snapshot.unconfirmed or any(d.status in {'missing','not_present','invalid','disabled','new','unknown'} for d in snapshot.disks)):
             raise ServerActionError('array_start_blocked')
         if not _pool_start_safe(snapshot):
             raise ServerActionError('array_start_blocked')
@@ -96,7 +96,7 @@ def server_action_command(action: ServerAction, snapshot: Snapshot) -> str:
         elif state!='idle':
             raise ServerActionError('sync_active')
         if action is ServerAction.PARITY_START:
-            if 'disks' in snapshot.failed or not any(d.kind.lower()=='parity' and d.status=='ok' for d in snapshot.disks):
+            if 'disks' in snapshot.unconfirmed or not any(d.kind.lower()=='parity' and d.status=='ok' for d in snapshot.disks):
                 raise ServerActionError('parity_missing')
         if action is ServerAction.MOVER_START and (not array.mover_known or array.mover_active):
             raise ServerActionError('mover_active')

@@ -155,7 +155,7 @@ def _plan_container(coordinator: UnraidCoordinator, container: Container) -> Ite
 
 def _plan(coordinator: UnraidCoordinator, snapshot: Snapshot) -> Iterator[Planned]:
     """One walk for both the platform and the orphan cleanup -- see `sensor._plan`."""
-    readable = not {"docker", "compose", "stacks"} & snapshot.failed
+    readable = not {"docker", "compose", "stacks"} & snapshot.unconfirmed
     for stack in snapshot.stacks:
         device = stack_device(coordinator, stack)
         # Unique id, device and lookup all on the stable key: `stack.name`
@@ -185,13 +185,6 @@ def expected_keys(coordinator: UnraidCoordinator, snapshot: Snapshot) -> set[str
     return {key for key, _ in _plan(coordinator, snapshot)}
 
 
-def _build(coordinator: UnraidCoordinator) -> Callable[[Snapshot], dict[str, UnraidSwitch]]:
-    def build(snapshot: Snapshot) -> dict[str, UnraidSwitch]:
-        return {key: make() for key, make in _plan(coordinator, snapshot) if make is not None}
-
-    return build
-
-
 async def async_setup_entry(hass: HomeAssistant, entry: UnraidConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = entry.runtime_data.coordinator
-    track_new(coordinator, async_add_entities, _build(coordinator))
+    track_new(coordinator, async_add_entities, partial(_plan, coordinator))

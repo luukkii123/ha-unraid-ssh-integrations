@@ -1,7 +1,8 @@
 """The snapshot one poll produces, assembled section by section.
 
 Each section is parsed on its own: a parser that raises marks its section in
-`Snapshot.failed` and leaves the others intact. Stacks come from the
+`Snapshot.failed` and leaves the others intact -- after its last reading has been
+held for `HOLD_POLLS` polls (`Snapshot.held`). Stacks come from the
 compose.manager project folders (so a downed stack keeps existing) and are
 enriched with `docker compose ls` and the container labels. A container whose
 project label belongs to none of those still gets a stack of its own, so no
@@ -10,13 +11,17 @@ container is ever dropped on the floor.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field, replace
+from functools import cached_property
+import hashlib
 import json
 import re
 import time
 from typing import Any, Callable
 
 from . import parse
+from .const import HOLD_POLLS
 from .inventory import DashboardInventory, parse_inventory_sections
 from .telemetry import DashboardTelemetry, parse_dashboard_sections
 from .icons import IconSource, parse_icon_metadata
@@ -149,6 +154,7 @@ def merge_stacks(
     projects: list[parse.ComposeProject],
     containers: list[Container],
     stack_services: dict[str, parse.StackServices] | None = None,
+    hidden_projects: frozenset[str] = frozenset(),
 ) -> tuple[tuple[Stack, ...], tuple[Container, ...]]:
     by_project: dict[str, list[Container]] = {}
     loose: list[Container] = []
@@ -187,7 +193,9 @@ def merge_stacks(
             )
         )
     for info in projects:
-        if info.name in taken:
+        # A project without a folder whose containers are all hidden ones is
+        # itself part of a test run.
+        if info.name in taken or info.name in hidden_projects:
             continue
         taken.add(info.name)
         stacks.append(
@@ -214,6 +222,19 @@ def merge_stacks(
             )
         )
     return tuple(stacks), tuple(loose)
+
+
+@dataclass(frozen=True)
+class SnapshotIndex:
+    """Lookup tables over one snapshot; the first object of a name wins."""
+
+    stacks_by_name: dict[str, Stack]
+    stacks_by_key: dict[str, Stack]
+    containers_by_name: dict[str, Container]
+    containers_by_key: dict[str, Container]
+    identities: dict[Container, tuple[str, str]]
+    #: How often each (project, service, replica) occurs.
+    replicas: Counter[tuple[str, str, int | None]]
 
 
 @dataclass(frozen=True)
@@ -244,70 +265,166 @@ class Snapshot:
     telemetry: DashboardTelemetry = field(default_factory=DashboardTelemetry)
     pool_start_inventory: tuple[parse.PoolStartSlot, ...] | None = field(default=None, repr=False)
     inventory: DashboardInventory = field(default_factory=DashboardInventory)
+    #: Section -> how many polls in a row its last reading has stood in for it.
+    held: dict[str, int] = field(default_factory=dict)
+    #: Section -> its reading, live or held; what the next poll can hold on to.
+    readings: dict[str, Any] = field(default_factory=dict, repr=False)
+    #: Memory limit in bytes per container, 0 for none; a missing name is unknown.
+    container_limits: dict[str, int] = field(default_factory=dict)
+    vm_sampled_at: float | None = None
+    stack_files_digest: str = ""
+
+    @cached_property
+    def unconfirmed(self) -> frozenset[str]:
+        """Sections this poll did not read itself, whether or not a reading is held.
+
+        Showing a held value is fine; deleting, creating or switching something
+        because of it is not. Those decisions look here instead of at `failed`.
+        """
+        return self.failed | self.held.keys()
+
+    @cached_property
+    def index(self) -> SnapshotIndex:
+        """Built once per snapshot and freed with it.
+
+        `build_snapshot` builds it before anybody else holds the snapshot, so
+        the worker thread and the event loop never build it at the same time.
+        """
+        stacks_by_name: dict[str, Stack] = {}
+        stacks_by_key: dict[str, Stack] = {}
+        for stack in self.stacks:
+            stacks_by_name.setdefault(stack.name, stack)
+            stacks_by_key.setdefault(stack_key(stack), stack)
+        replicas = Counter(_replica(container) for container in self.containers)
+        containers_by_name: dict[str, Container] = {}
+        containers_by_key: dict[str, Container] = {}
+        identities: dict[Container, tuple[str, str]] = {}
+        for container in self.containers:
+            identity = _identify(container, stacks_by_name, replicas, self.failed)
+            identities[container] = identity
+            containers_by_name.setdefault(container.name, container)
+            containers_by_key.setdefault(identity[0], container)
+        return SnapshotIndex(stacks_by_name, stacks_by_key, containers_by_name, containers_by_key,
+                             identities, replicas)
 
 
-def _section(sections: dict[str, str], name: str, fn: Callable[[str], Any], failed: set[str], default: Any) -> Any:
-    text = sections.get(name)
-    if text is None:
-        failed.add(name)
+class _Sections:
+    """Reads the sections of one poll, holding the last reading of a silent one."""
+
+    def __init__(self, texts: dict[str, str], previous: Snapshot | None) -> None:
+        self._texts = texts
+        self._previous = previous
+        self.failed: set[str] = set()
+        self.held: dict[str, int] = {}
+        self.readings: dict[str, Any] = {}
+
+    def read(self, name: str, fn: Callable[[str], Any], default: Any) -> Any:
+        text = self._texts.get(name)
+        if text is not None:
+            try:
+                self.readings[name] = fn(text)
+                return self.readings[name]
+            except Exception:  # noqa: BLE001 — one bad section must not sink the poll
+                pass
+        if self._previous is not None and name in self._previous.readings:
+            polls = self._previous.held.get(name, 0) + 1
+            if polls <= HOLD_POLLS:
+                self.held[name] = polls
+                self.readings[name] = self._previous.readings[name]
+                return self.readings[name]
+        self.failed.add(name)
         return default
-    try:
-        return fn(text)
-    except Exception:  # noqa: BLE001 — one bad section must not sink the poll
-        failed.add(name)
-        return default
 
 
-def build_snapshot(sections: dict[str, str], previous: Snapshot | None, *, sampled_at: float | None = None) -> Snapshot:
-    failed: set[str] = set()
-    array = _section(sections, "var", parse.parse_var, failed, None)
-    disks = tuple(_section(sections, "disks", parse.parse_disks, failed, []))
-    shares = tuple(_section(sections, "shares", parse.parse_shares, failed, []))
-    cpu_times = _section(sections, "stat", parse.parse_proc_stat, failed, None)
-    memory = _section(sections, "mem", parse.parse_meminfo, failed, None)
-    load = _section(sections, "load", parse.parse_load, failed, None)
-    gpus = tuple(_section(sections, "gpu", parse.parse_gpus, failed, []))
-    sensors = tuple(_section(sections, "sensors", parse.parse_sensors, failed, []))
+def _vm_resources(
+    vms: tuple[Vm, ...], samples: dict[str, parse.VmResourceSample], previous: Snapshot | None,
+    sampled_at: float, *, held: bool,
+) -> dict[str, parse.VmResourceSample]:
+    """CPU load from the counter difference to the last sample actually taken."""
+    elapsed = 0.0
+    if previous and previous.vm_sampled_at is not None:
+        elapsed = sampled_at - previous.vm_sampled_at
+    resources = {}
+    for vm in vms:
+        if vm.state != "running" or vm.name not in samples:
+            continue
+        old = previous.vm_resources.get(vm.name) if previous else None
+        old_vm = find_vm(previous, vm.name) if previous else None
+        same_run = old_vm and old_vm.state == "running" and old_vm.runtime_id == vm.runtime_id
+        if held:
+            if same_run and old:
+                resources[vm.name] = old
+            continue
+        sample = samples[vm.name]
+        cpu = None
+        if (same_run and old and elapsed > 0
+                and old.cpu_time is not None and sample.cpu_time is not None
+                and sample.cpu_time >= old.cpu_time):
+            cpu = (sample.cpu_time - old.cpu_time) / (elapsed * 1e9) * 100
+        resources[vm.name] = replace(sample, cpu_percent=cpu)
+    return resources
+
+
+def build_snapshot(
+    sections: dict[str, str], previous: Snapshot | None, *, sampled_at: float | None = None,
+    inventory: DashboardInventory | None = None,
+) -> Snapshot:
+    """Runs in a worker thread: it only reads `previous`, never its lazy index.
+
+    `inventory` replaces the one of `previous` when a poll in between failed.
+    """
+    if inventory is None and previous:
+        inventory = previous.inventory
+    sampled_at = time.monotonic() if sampled_at is None else sampled_at
+    source = _Sections(sections, previous)
+    array = source.read("var", parse.parse_var, None)
+    disks = tuple(source.read("disks", parse.parse_disks, []))
+    shares = tuple(source.read("shares", parse.parse_shares, []))
+    cpu_times = source.read("stat", parse.parse_proc_stat, None)
+    memory = source.read("mem", parse.parse_meminfo, None)
+    load = source.read("load", parse.parse_load, None)
+    if "load" in source.held and previous.sampled_at is not None:
+        # The uptime keeps counting, or the boot time would move with every poll.
+        load = replace(load, uptime_seconds=load.uptime_seconds + sampled_at - previous.sampled_at)
+        source.readings["load"] = load
+    gpus = tuple(source.read("gpu", parse.parse_gpus, []))
+    sensors = tuple(source.read("sensors", parse.parse_sensors, []))
+    listed = source.read("docker", parse.parse_containers, [])
     # Filtered once, here, so that `merge_stacks`, `snapshot.containers` and
     # every platform that walks either of them see the same inventory. A
     # hand-started container that reached only one of the two would still get
     # an entity from that one -- which is how the restart buttons of fourteen
     # long-gone one-offs outlived their switches.
-    containers = [c for c in _section(sections, "docker", parse.parse_containers, failed, [])
-                  if parse.container_is_owned(c)]
-    icon_sources = _section(sections, "icons", parse_icon_metadata, failed, {})
-    icons_valid = "icons" not in failed
-    projects = _section(sections, "compose", parse.parse_compose_ls, failed, [])
-    stack_dirs = _section(sections, "stacks", parse.parse_stack_dirs, failed, [])
-    vms = tuple(_section(sections, "vms", parse.parse_vms, failed, []))
-    sampled_at = time.monotonic() if sampled_at is None else sampled_at
-    docker_stats = _section(sections, "docker_stats", parse.parse_docker_stats, failed, {})
-    docker_limits = _section(sections, "docker_limits", parse.parse_docker_limits, failed, {})
-    vm_stats = _section(sections, "vm_stats", parse.parse_vm_stats, failed, {})
-    resources = {}
-    for vm in vms:
-        if vm.state != "running" or vm.name not in vm_stats:
-            continue
-        sample = vm_stats[vm.name]
-        old = previous.vm_resources.get(vm.name) if previous else None
-        old_vm = find_vm(previous, vm.name) if previous else None
-        elapsed = sampled_at - previous.sampled_at if previous and previous.sampled_at is not None else 0
-        cpu = None
-        if (old_vm and old_vm.state == "running" and old_vm.runtime_id == vm.runtime_id and old and elapsed > 0
-                and old.cpu_time is not None and sample.cpu_time is not None
-                and sample.cpu_time >= old.cpu_time):
-            cpu = (sample.cpu_time - old.cpu_time) / (elapsed * 1e9) * 100
-        resources[vm.name] = replace(sample, cpu_percent=cpu)
+    containers = [c for c in listed if parse.container_is_owned(c)]
+    hidden_projects = frozenset(c.project for c in listed if c.project) - {c.project for c in containers}
+    icon_sources = source.read("icons", parse_icon_metadata, {})
+    projects = source.read("compose", parse.parse_compose_ls, [])
+    stack_dirs = source.read("stacks", parse.parse_stack_dirs, [])
+    vms = tuple(source.read("vms", parse.parse_vms, []))
+    docker_stats = source.read("docker_stats", parse.parse_docker_stats, {})
+    docker_limits = source.read("docker_limits", parse.parse_docker_limits, {})
+    vm_stats = source.read("vm_stats", parse.parse_vm_stats, {})
+    vm_stats_held = "vm_stats" in source.held
     # Pictures only: a missing or broken section keeps the last good reading and
     # never marks the poll as failed, so stack devices and switches are untouched.
     stack_services = previous.stack_services if previous else {}
-    if sections.get("stack_files") is not None:
-        try:
-            stack_services = parse.parse_stack_services(sections["stack_files"])
-        except Exception:  # noqa: BLE001 -- e.g. PyYAML missing; keep the last reading
-            pass
-    stacks, loose = merge_stacks(stack_dirs, projects, containers, stack_services)
-    prev_cpu = previous.cpu_times if previous else None
+    stack_files_digest = previous.stack_files_digest if previous else ""
+    if (stack_files := sections.get("stack_files")) is not None:
+        # YAML is by far the slowest parser here and the files hardly ever change.
+        digest = hashlib.sha256(stack_files.encode("utf-8", "replace")).hexdigest()
+        if digest != stack_files_digest:
+            try:
+                stack_services = parse.parse_stack_services(stack_files)
+                stack_files_digest = digest
+            except Exception:  # noqa: BLE001 -- e.g. PyYAML missing; keep the last reading
+                pass
+    stacks, loose = merge_stacks(stack_dirs, projects, containers, stack_services, hidden_projects)
+    if cpu_times is None:
+        cpu_percent = None
+    elif "stat" in source.held:
+        cpu_percent = previous.cpu_percent
+    else:
+        cpu_percent = parse.cpu_percent(previous.cpu_times if previous else None, cpu_times)
     # A separate, conservative safety projection must not change disk entities
     # or the existing disk parser's success/failure semantics.
     pool_start_inventory = None
@@ -316,12 +433,12 @@ def build_snapshot(sections: dict[str, str], previous: Snapshot | None, *, sampl
             pool_start_inventory = parse.parse_pool_start_inventory(sections['disks'])
         except ValueError:
             pass
-    return Snapshot(
+    snapshot = Snapshot(
         array=array,
         disks=disks,
         shares=shares,
         cpu_times=cpu_times,
-        cpu_percent=parse.cpu_percent(prev_cpu, cpu_times) if cpu_times else None,
+        cpu_percent=cpu_percent,
         memory=memory,
         load=load,
         gpus=gpus,
@@ -330,15 +447,24 @@ def build_snapshot(sections: dict[str, str], previous: Snapshot | None, *, sampl
         template_containers=loose,
         containers=tuple(containers),
         vms=vms,
-        failed=frozenset(failed),
+        failed=frozenset(source.failed),
         icon_sources=icon_sources,
-        icons_valid=icons_valid,
-        container_resources={c.name: replace(docker_stats[c.name], ram_limit=docker_limits.get(c.name)) for c in containers if c.state == "running" and c.name in docker_stats},
-        vm_resources=resources, sampled_at=sampled_at, stack_services=stack_services,
-        inventory=parse_inventory_sections(sections, previous.inventory if previous else None, sampled_at=sampled_at),
+        icons_valid="icons" not in source.failed,
+        container_resources={c.name: replace(docker_stats[c.name], ram_limit=docker_limits.get(c.name) or None)
+                             for c in containers if c.state == "running" and c.name in docker_stats},
+        vm_resources=_vm_resources(vms, vm_stats, previous, sampled_at, held=vm_stats_held),
+        sampled_at=sampled_at, stack_services=stack_services,
+        inventory=parse_inventory_sections(sections, inventory, sampled_at=sampled_at),
         telemetry=parse_dashboard_sections(sections, previous.telemetry if previous else None, sampled_at=sampled_at),
         pool_start_inventory=pool_start_inventory,
+        held=source.held,
+        readings=source.readings,
+        container_limits=docker_limits,
+        vm_sampled_at=previous.vm_sampled_at if vm_stats_held else sampled_at,
+        stack_files_digest=stack_files_digest,
     )
+    snapshot.index  # noqa: B018 -- built here, see `Snapshot.index`
+    return snapshot
 
 
 def find_disk(snapshot: Snapshot, name: str) -> Disk | None:
@@ -470,7 +596,7 @@ def container_updatable(container: Container, stack: Stack | None) -> bool:
 
 def find_stack(snapshot: Snapshot, name: str) -> Stack | None:
     """By project name -- what a container's `project` label gives you."""
-    return next((s for s in snapshot.stacks if s.name == name), None)
+    return snapshot.index.stacks_by_name.get(name)
 
 
 def find_stack_by_key(snapshot: Snapshot, key: str) -> Stack | None:
@@ -481,11 +607,11 @@ def find_stack_by_key(snapshot: Snapshot, key: str) -> Stack | None:
     down. Looking up by name would make the stack switch unavailable exactly
     when someone wants to switch it back on.
     """
-    return next((s for s in snapshot.stacks if stack_key(s) == key), None)
+    return snapshot.index.stacks_by_key.get(key)
 
 
 def find_container(snapshot: Snapshot, name: str) -> Container | None:
-    return next((c for c in snapshot.containers if c.name == name), None)
+    return snapshot.index.containers_by_name.get(name)
 
 
 def find_vm(snapshot: Snapshot, name: str) -> Vm | None:
@@ -533,19 +659,30 @@ def build_update_state(
 
 # Metadata contract v1. Keys are opaque to consumers; config_entry_id is the
 # instance namespace. Docker names remain runtime targets, never Compose IDs.
-def container_identity(snapshot: Snapshot, container: Container) -> tuple[str, str]:
-    stack = find_stack(snapshot, container.project) if container.project else None
+def _replica(container: Container) -> tuple[str, str, int | None]:
+    return container.project, container.service, container.replica
+
+
+def _identify(
+    container: Container, stacks: dict[str, Stack], replicas: Counter, failed: frozenset[str],
+) -> tuple[str, str]:
     if not container.project:
         return container.name, "stable"
+    stack = stacks.get(container.project)
     if (not container.service or container.replica is None or stack is None
-            or {"docker", "compose", "stacks"} & snapshot.failed):
+            or {"docker", "compose", "stacks"} & failed):
         return container.name, "legacy"
-    matches = [c for c in snapshot.containers if c.project == container.project
-               and c.service == container.service and c.replica == container.replica]
-    if len(matches) != 1:
+    if replicas[_replica(container)] != 1:
         return container.name, "ambiguous"
     return "compose:" + json.dumps([stack_key(stack), container.service, container.replica],
                                   ensure_ascii=True, separators=(",", ":")), "stable"
+
+
+def container_identity(snapshot: Snapshot, container: Container) -> tuple[str, str]:
+    index = snapshot.index
+    # A container of an earlier snapshot is judged against this one.
+    return index.identities.get(container) or _identify(
+        container, index.stacks_by_name, index.replicas, snapshot.failed)
 
 
 def container_key(snapshot: Snapshot, container: Container) -> str:
@@ -553,7 +690,7 @@ def container_key(snapshot: Snapshot, container: Container) -> str:
 
 
 def find_container_by_key(snapshot: Snapshot, key: str) -> Container | None:
-    return next((c for c in snapshot.containers if container_key(snapshot, c) == key), None)
+    return snapshot.index.containers_by_key.get(key)
 
 
 def container_metadata(snapshot: Snapshot, container: Container, entry_id: str, role: str) -> dict[str, Any]:

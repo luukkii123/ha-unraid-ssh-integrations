@@ -19,8 +19,8 @@ from custom_components.unraid_ssh.entity import (
 )
 from custom_components.unraid_ssh.model import ImageStatus, Snapshot, Stack
 from custom_components.unraid_ssh.parse import Container, Disk, Gpu, Share, Vm
-from custom_components.unraid_ssh.sensor import _build as build_sensors
-from custom_components.unraid_ssh.switch import _build as build_switches
+from custom_components.unraid_ssh.sensor import _plan as plan_sensors
+from custom_components.unraid_ssh.switch import _plan as plan_switches
 from custom_components.unraid_ssh.update import async_setup_entry as setup_updates
 
 
@@ -105,7 +105,7 @@ def test_switches_keep_each_standalone_container_on_its_own_device():
     snapshot = _snapshot(containers=(first, second), loose=(first, second))
     coordinator = _Coordinator(_Entry(), snapshot)
 
-    entities = build_switches(coordinator)(snapshot)
+    entities = {key: make() for key, make in plan_switches(coordinator, snapshot) if make}
 
     assert {entity.unique_id for entity in entities.values()} == {
         "entry-1_container_alpha",
@@ -137,7 +137,7 @@ def test_share_and_gpu_sensors_move_to_their_specified_devices_without_new_ids()
     snapshot = _snapshot(shares=(share,), gpus=(gpu,))
     coordinator = _Coordinator(_Entry(), snapshot)
 
-    entities = build_sensors(coordinator)(snapshot)
+    entities = {key: make() for key, make in plan_sensors(coordinator, snapshot) if make}
 
     share_used = entities["share_used_Media"]
     assert share_used.unique_id == "entry-1_share_used_Media"

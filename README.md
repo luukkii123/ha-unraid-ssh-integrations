@@ -67,7 +67,7 @@ Am Eintrag **Konfigurieren**:
 
 | Option | Standard | Bereich | Bedeutung |
 | --- | --- | --- | --- |
-| Abfrageintervall | 30 s | 10–300 | Abstand der SSH-Abfragen für System, Platten, Container, VMs |
+| Abfrageintervall | 60 s | 10–300 | Abstand der SSH-Abfragen für System, Platten, Container, VMs |
 | Intervall der Updateprüfung | 6 h | 1–24 | Abstand der Prüfung der Container-Images gegen ihre Registries |
 
 ### Erneute Anmeldung und Adresse ändern
@@ -125,9 +125,10 @@ ohne Compose-Projekt. Namen folgen dem Muster `<Präfix> <Gerät> …`.
 | GPU (NVIDIA, über `nvidia-smi`) | Auslastung, VRAM, Temperatur, Leistungsaufnahme, Lüfter |
 | Platten und Pools | Temperatur, Belegung in Prozent, gesamter/belegter/freier Speicher, Status; „Standby" für schlafende Platten |
 | Shares | Belegter und freier Speicher |
-| Docker-Container | Schalter *Status* (an/aus), Neustart-Knopf, CPU-, RAM- und RAM-Limit-Sensoren, Update-Entität |
+| Docker-Container | Schalter *Status* (an/aus), Neustart-Knopf, CPU- und RAM-Sensoren, RAM-Limit-Sensor (nur bei gesetztem Limit), Update-Entität |
 | Compose-Stacks | Schalter *Status*, Neustart-Knopf, Update-Knopf „Alle Container aktualisieren" |
 | VMs | Schalter *Status*, Betriebszustand, Neustart-Knopf, Knopf *Sofort ausschalten*, CPU und RAM (zugewiesen, maximal, Host-RSS, Gast belegt) |
+| Abfrage | Knopf „Jetzt aktualisieren" |
 | Updates | Sensor „Container mit Updates", Sensor „Update-Warteschlange", Knöpfe „Jetzt prüfen" und „Alle Updates installieren" |
 
 Hinweise:
@@ -181,7 +182,19 @@ Hinweise:
   Abfrage mehr vorkommen, werden entfernt (nur wenn der zuständige Abschnitt
   gelesen werden konnte); leere Geräte verschwinden mit. Ein ausgeschalteter
   Stack behält seine Entitäten. Einmal-Container (`docker run` ohne Compose und
-  ohne Unraid-Verwaltung) bekommen keine Entität.
+  ohne Unraid-Verwaltung) bekommen keine Entität, ebenso Container, deren Name
+  mit `test-` oder `dev-` beginnt, und Stacks ohne Ordner, die nur aus solchen
+  bestehen.
+- **Aussetzer:** Antwortet ein Teil der Abfrage nicht (etwa `docker stats` unter
+  Last), gilt sein letzter Wert noch zwei Abfragen lang; erst danach werden die
+  Werte nicht verfügbar und eine Warnung steht im Protokoll. Ist der Server gar
+  nicht erreichbar, sind die Werte sofort nicht verfügbar.
+- **Jetzt aktualisieren** fragt den Server sofort ab und ist erst fertig, wenn die
+  neuen Werte da sind. Läuft schon eine Abfrage, wartet der Knopf auf diese.
+  Dauert sie länger als 20 Sekunden oder scheitert sie, meldet er einen Fehler.
+  Er bleibt auch nach einer gescheiterten Abfrage bedienbar.
+- **Bestehende Einträge** behalten ihr gespeichertes Abfrageintervall (bis 0.10
+  waren 30 s voreingestellt); ändern lässt es sich unter *Konfigurieren*.
 
 ## Zusätzliche Dashboarddaten
 

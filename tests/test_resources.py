@@ -40,7 +40,7 @@ def test_resource_inventory_binding_and_vm_cpu_delta():
     assert restarted.vm_resources['Guest'].cpu_percent is None
     failed = model.build_snapshot(inventory(), restarted, sampled_at=20)
     assert len(failed.vms) == 1 and len(failed.containers) == 1
-    assert {'docker_stats', 'vm_stats'} <= failed.failed
+    assert {'docker_stats', 'vm_stats'} <= failed.unconfirmed
 
 
 def test_guest_ram_requires_fresh_valid_guest_stats(monkeypatch):
@@ -77,7 +77,7 @@ def test_limit_reader_handles_multiple_ids_and_only_reads_memory(tmp_path):
     import os
     import subprocess
     docker = tmp_path / 'docker'
-    docker.write_text("#!/usr/bin/env python3\nimport sys\nif sys.argv[1:] == ['ps','-q']: print('abc\\ndef')\nelif sys.argv[1:] == ['inspect','--format','{{.Name}}{{\"\\\\t\"}}{{.HostConfig.Memory}}','abc','def']: print('/web\\t4096')\nelse: sys.exit(9)\n")
+    docker.write_text("#!/usr/bin/env python3\nimport sys\nif sys.argv[1:] == ['ps','-aq']: print('abc\\ndef')\nelif sys.argv[1:] == ['inspect','--format','{{.Name}}{{\"\\\\t\"}}{{.HostConfig.Memory}}','abc','def']: print('/web\\t4096')\nelse: sys.exit(9)\n")
     docker.chmod(0o755)
     done = subprocess.run(['bash', '-c', dict(collect.SECTIONS)['docker_limits']], env={**os.environ, 'PATH':str(tmp_path)+':'+os.environ['PATH']}, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr

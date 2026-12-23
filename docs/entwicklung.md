@@ -123,8 +123,9 @@ Die bisherigen Entitätskennungen ändern sich nicht.
 
 Container liefern CPU in Prozent (100 % je ausgelastetem Kern) und RAM in
 Bytes. `ram_limit` stammt ausschließlich aus dem gezielt gelesenen
-`HostConfig.Memory`: kein konfiguriertes Limit oder eine fehlgeschlagene
-Limitabfrage ergibt keinen Wert. Der Docker-Stats-Nenner kann Host-RAM sein
+`HostConfig.Memory`. Ohne konfiguriertes Limit gibt es keinen Sensor; ist das
+Limit unbekannt (Abschnitt ausgefallen, Zeile fehlt), entsteht keiner und ein
+vorhandener bleibt. Der Docker-Stats-Nenner kann Host-RAM sein
 und dient daher nicht als Containerlimit. Docker zeigt gerundete RAM-Werte;
 die Einheiten werden explizit in Bytes umgerechnet.
 
@@ -278,3 +279,21 @@ fremde Einträge) bleiben. Container hingen schon an stabilen Namen
 (Containername bzw. Compose-Dienst/Replika), keine ID. Unique IDs aller übrigen
 Entitäten unverändert. Integrations-Runner 4/4 Suites grün (HA 2026.7.0 und
 2026.9.2); neue Tests vorher rot belegt.
+
+## Abfrage ab 0.11.0
+
+- **Ereignisschleife:** `split_output` und `build_snapshot` laufen im Executor. Der
+  Suchindex (`Snapshot.index`) entsteht dort mit dem Snapshot, bevor ihn jemand
+  sieht, und verschwindet mit ihm. `stack_files` wird nur bei geändertem Inhalt
+  neu gelesen; YAML war der langsamste Teil der Auswertung. `track_new` baut nur
+  unbekannte Entitäten, die Registry wird für Compose-Namen einmal je Abfrage
+  durchlaufen. `tests_ha/test_load.py` prüft Aufrufzahlen, keine Zeiten.
+- **Letzter Wert:** `Snapshot.held` zählt je Abschnitt, wie viele Abfragen der
+  letzte Wert schon einspringt (`HOLD_POLLS`). `failed` nennt nur Abschnitte ohne
+  Wert. Löschen, Anlegen, Zuordnen, Update-Prüfung und Serveraktionen richten sich
+  nach `Snapshot.unconfirmed` (`failed` und `held`). `dash_*`/`inv_*` melden
+  Ausfälle weiterhin selbst und halten nichts. `stack_files` behält seinen
+  letzten Stand ohne Frist, es liefert nur Bilder.
+- **Zeitgrenzen:** `docker_stats` 6 s, `docker_limits` 3 s innerhalb der
+  unveränderten 8-s-Gruppe. Ein Container, der zwischen `docker ps` und
+  `docker inspect` verschwindet, verliert nur seine Zeile.

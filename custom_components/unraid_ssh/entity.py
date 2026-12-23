@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import partial
 from typing import Any
 
@@ -97,15 +97,33 @@ def _preserve_failed_device(entity: Entity, coordinator: UnraidCoordinator, info
         key = suffix.removeprefix(prefix)
         failed = not container_assignment_complete(snapshot, find_container_by_key(snapshot, key))
     else:
-        failed = section in snapshot.failed
+        failed = section in snapshot.unconfirmed
     if not failed:
         return info
     registry = er.async_get(entity.hass)
-    for item in er.async_entries_for_config_entry(registry, coordinator.entry.entry_id):
-        if item.platform == DOMAIN and item.unique_id == entity.unique_id and item.device_id:
-            if device := dr.async_get(entity.hass).async_get(item.device_id):
-                return DeviceInfo(identifiers=device.identifiers)
+    entity_id = registry.async_get_entity_id(entity.platform.domain, DOMAIN, entity.unique_id)
+    if entity_id and (device_id := registry.async_get(entity_id).device_id):
+        if device := dr.async_get(entity.hass).async_get(device_id):
+            return DeviceInfo(identifiers=device.identifiers)
     return info
+
+
+def recorded_identity(item: er.RegistryEntry) -> dict[str, Any]:
+    """The container identity `remember_container_identity` left on an entry."""
+    return item.options.get(DOMAIN, {}).get("container_identity", {})
+
+
+def _recorded_compose_names(coordinator: UnraidCoordinator) -> set[str]:
+    """Names of every container once seen as a Compose member.
+
+    One walk over the registry per poll: `migration.async_reconcile_devices`
+    drops the set before anything asks for it again.
+    """
+    if coordinator.compose_names is None:
+        entries = er.async_entries_for_config_entry(er.async_get(coordinator.hass), coordinator.entry.entry_id)
+        records = [recorded_identity(item) for item in entries if item.platform == DOMAIN]
+        coordinator.compose_names = {record["name"] for record in records if record.get("kind") == "compose"}
+    return coordinator.compose_names
 
 
 def container_identity_regressed(coordinator: UnraidCoordinator, container: Container) -> bool:
@@ -119,14 +137,7 @@ def container_identity_regressed(coordinator: UnraidCoordinator, container: Cont
         return False
     if not hasattr(coordinator, "hass"):
         return False
-    registry = er.async_get(coordinator.hass)
-    for item in er.async_entries_for_config_entry(registry, coordinator.entry.entry_id):
-        if item.platform != DOMAIN:
-            continue
-        recorded = item.options.get(DOMAIN, {}).get("container_identity", {})
-        if recorded.get("name") == container.name and recorded.get("kind") == "compose":
-            return True
-    return False
+    return container.name in _recorded_compose_names(coordinator)
 
 
 def remember_container_identity(coordinator: UnraidCoordinator, container: Container, entity_id: str) -> None:
@@ -143,6 +154,7 @@ def remember_container_identity(coordinator: UnraidCoordinator, container: Conta
     if options.get("container_identity") != record:
         options["container_identity"] = record
         registry.async_update_entity_options(entity_id, DOMAIN, options)
+        _recorded_compose_names(coordinator).add(container.name)
 
 
 def can_register_container(coordinator: UnraidCoordinator, container: Container, domain: str, prefix: str | None = None) -> bool:
@@ -270,22 +282,24 @@ class UnraidEntity(CoordinatorEntity[UnraidCoordinator]):
 def track_new(
     coordinator: DataUpdateCoordinator[Any],
     async_add_entities: AddEntitiesCallback,
-    build: Callable[[Any], dict[str, Entity]],
+    plan: Callable[[Any], Iterable[tuple[str, Callable[[], Entity] | None]]],
     *,
     listen_to: tuple[DataUpdateCoordinator[Any], ...] = (),
 ) -> None:
     """Add unseen entities when primary data or a dependent coordinator changes.
 
-    ``build`` always receives ``coordinator.data``. Platforms whose build also
-    depends on another coordinator pass it through ``listen_to`` so discovery
-    is retried when that secondary data becomes complete.
+    ``plan`` always receives ``coordinator.data`` and yields each unique key with
+    the factory of its entity, or ``None`` while it must not be created. Only
+    unseen entities are built. Platforms whose plan also depends on another
+    coordinator pass it through ``listen_to`` so discovery is retried when that
+    secondary data becomes complete.
     """
     known: set[str] = set()
 
     def _sync() -> None:
         if coordinator.data is None:
             return
-        fresh = {key: entity for key, entity in build(coordinator.data).items() if key not in known}
+        fresh = {key: make() for key, make in plan(coordinator.data) if make is not None and key not in known}
         if fresh:
             known.update(fresh)
             for key, entity in fresh.items():

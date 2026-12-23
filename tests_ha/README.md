@@ -13,7 +13,9 @@ Flags und decken Teilfehler, Fremdeigentümer und verschwundene Container ab.
 | 2026.9.2 | 3.14 | 0.13.365 | 2.24.0 |
 
 Der Resolver installiert Core und Testplugin gemeinsam; `pip check` muss grün
-sein. Das Plugin pinnt seine HA-Testabhängigkeiten. Die CI verwendet dieselben
+sein. Transitive HA-Pakete (z. B. `habluetooth`) hält die von Home Assistant
+mitgelieferte `package_constraints.txt` auf der passenden Version.
+Das Plugin pinnt seine HA-Testabhängigkeiten. Die CI verwendet dieselben
 Pins. `2026.7.0` ist die Mindestversion: `asyncssh==2.24.0` benötigt
 `cryptography>=48.0.1`, womit ältere HA-Pins nicht kompatibel sind.
 

@@ -23,7 +23,7 @@ CONF_UPDATE_INTERVAL: Final = "update_interval"    # hours
 
 DEFAULT_PORT: Final = 22
 DEFAULT_NAME: Final = "Unraid SSH"
-DEFAULT_SCAN_INTERVAL: Final = 30
+DEFAULT_SCAN_INTERVAL: Final = 60
 MIN_SCAN_INTERVAL: Final = 10
 MAX_SCAN_INTERVAL: Final = 300
 DEFAULT_UPDATE_INTERVAL: Final = 6
@@ -58,6 +58,10 @@ UPDATE_CONTAINER_SH: Final = (
 #: would lose that entity's area, name and labels for a restart.
 STALE_GRACE: Final = timedelta(minutes=5)
 
+#: How many polls in a row a section that did not answer keeps its last reading
+#: before its values become unavailable and a warning is logged.
+HOLD_POLLS: Final = 2
+
 # --- output markers ------------------------------------------------------------
 SECTION_MARKER: Final = "@@@ "
 END_SECTION: Final = "end"
@@ -83,6 +87,7 @@ ENTITY_ICONS: Final = {
     "parity_running": "mdi:sync",
     "mover_active": "mdi:truck-fast",
     "check_updates": "mdi:package-down",
+    "refresh": "mdi:refresh",
     "container_restart": "mdi:restart",
     "stack_restart": "mdi:restart",
     "vm_force_stop": "mdi:power-off",

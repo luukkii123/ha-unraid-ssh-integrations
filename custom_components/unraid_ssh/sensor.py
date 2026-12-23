@@ -385,7 +385,7 @@ class DashboardSensor(UnraidEntity, SensorEntity):
         if self.snapshot is None: return "unavailable"
         data = self.snapshot.telemetry
         present = [getattr(data,key) is not None and (key != "docker_mode" or data.docker_mode != "unknown") for key in self._fields]
-        failures = set(self._sources) & (data.failed | self.snapshot.failed)
+        failures = set(self._sources) & (data.failed | self.snapshot.unconfirmed)
         return "unavailable" if not any(present) else "partial" if failures or not all(present) else "ok"
 
     @property
@@ -394,7 +394,7 @@ class DashboardSensor(UnraidEntity, SensorEntity):
         data = self.snapshot.telemetry
         times = {source:data.sample_times[source] for source in self._sources if source in data.sample_times}
         return {"schema_version":1, "sampled_at":times,
-                "failed_sections":sorted(set(self._sources) & (data.failed | self.snapshot.failed)),
+                "failed_sections":sorted(set(self._sources) & (data.failed | self.snapshot.unconfirmed)),
                 **{_PUBLIC_KEYS.get(key,key):getattr(data,key) for key in self._fields}}
 
 
@@ -522,7 +522,7 @@ def _plan_dashboard(coordinator,snapshot,server):
 def _plan(coordinator: UnraidCoordinator, snapshot: Snapshot) -> Iterator[Planned]:
     """Every unique-id suffix this platform owns, walked exactly once.
 
-    `_build` turns this into entities and `expected_keys` into the set of ids
+    `track_new` turns this into entities and `expected_keys` into the set of ids
     the pruning in `prune.py` must keep. Both read the same list, so what is
     created and what is expected cannot drift apart -- and a drift would mean
     deleting a live entity five minutes later.
@@ -565,6 +565,10 @@ def _plan(coordinator: UnraidCoordinator, snapshot: Snapshot) -> Iterator[Planne
             yield key, None if desc.key in {"disk_usage", "disk_total", "disk_used", "disk_free"} and no_fs else make
     for container in snapshot.containers:
         for role in ("cpu", "ram_used", "ram_limit"):
+            # No limit, no entity. An existing one outlives an unknown limit,
+            # see `prune._container_still_owned`.
+            if role == "ram_limit" and not snapshot.container_limits.get(container.name):
+                continue
             key = f"container_{role}_{container_key(snapshot, container)}"
             make = partial(ContainerResourceSensor, coordinator, container, role)
             yield key, make if can_register_container(coordinator, container, "sensor", f"container_{role}") else None
@@ -616,14 +620,7 @@ def expected_keys(coordinator: UnraidCoordinator, snapshot: Snapshot) -> set[str
     return {key for key, _ in _plan(coordinator, snapshot)} | {"updates_available"}
 
 
-def _build(coordinator: UnraidCoordinator) -> Callable[[Snapshot], dict[str, UnraidSensor]]:
-    def build(snapshot: Snapshot) -> dict[str, UnraidSensor]:
-        return {key: make() for key, make in _plan(coordinator, snapshot) if make is not None}
-
-    return build
-
-
 async def async_setup_entry(hass: HomeAssistant, entry: UnraidConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = entry.runtime_data.coordinator
-    track_new(coordinator, async_add_entities, _build(coordinator))
+    track_new(coordinator, async_add_entities, partial(_plan, coordinator))
     async_add_entities([UpdatesAvailableSensor(entry.runtime_data.updates, coordinator)])

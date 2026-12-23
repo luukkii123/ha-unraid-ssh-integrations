@@ -26,7 +26,9 @@ from . import binary_sensor, button, sensor, switch, update
 from .const import DOMAIN, STALE_GRACE
 from .coordinator import UnraidConfigEntry
 from .devices import container_device_suffix, share_device_suffix
-from .model import Snapshot, stack_key
+from .entity import recorded_identity
+from .model import Snapshot, find_container, find_container_by_key, find_stack_by_key, stack_key
+from .parse import container_is_hidden
 from .telemetry import docker_internal_interface
 
 _LOGGER = logging.getLogger(__name__)
@@ -38,14 +40,17 @@ _ENTITY_SECTIONS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
     (("coral_temp_", "coral_status_"), frozenset({"inv_coral"})),
     (("net_rx_", "net_tx_"), frozenset({"dash_interfaces"})),
     (("disk_smart_",), frozenset({"disks", "dash_smart"})),
-    (("container_", "update_", "restart_container_"), frozenset({"docker"})),
     # A stack can come from a compose.manager folder, from `docker compose ls`
     # or from a container's project label alone, so all three have to be
     # readable before a missing stack means anything. The spec asks only for
     # `compose` and `stacks`; `docker` is added because a stack that exists
     # purely through its containers' labels would otherwise vanish from the
-    # snapshot whenever `docker ps` fails.
+    # snapshot whenever `docker ps` fails. Listed before the containers because
+    # `update_all_stack_` also starts with their `update_`.
     (("stack_", "restart_stack_", "update_all_stack_"), frozenset({"docker", "compose", "stacks"})),
+    # Only a limit that was read as "none" may remove the limit sensor.
+    (("container_ram_limit_",), frozenset({"docker", "docker_limits"})),
+    (("container_", "update_", "restart_container_"), frozenset({"docker"})),
     (("vm_", "vm_state_", "restart_vm_"), frozenset({"vms"})),
     (("disk_temp_", "disk_usage_", "disk_total_", "disk_used_", "disk_free_", "disk_status_", "disk_spundown_"), frozenset({"disks"})),
     (("share_used_", "share_free_"), frozenset({"shares"})),
@@ -80,7 +85,7 @@ def _sections(table: tuple[tuple[tuple[str, ...], frozenset[str]], ...], suffix:
 _CONTAINER_PREFIXES: tuple[str, ...] = ("restart_container_", "container_ram_used_", "container_ram_limit_", "container_cpu_", "container_", "update_")
 
 
-def _container_still_owned(suffix: str, snapshot: Snapshot) -> bool:
+def _container_still_owned(suffix: str, snapshot: Snapshot, name: str | None) -> bool:
     """Whether a container-shaped key still has an owner, even with no container.
 
     Switching a stack off runs `docker compose down`, which removes its
@@ -92,17 +97,27 @@ def _container_still_owned(suffix: str, snapshot: Snapshot) -> bool:
     alias of a Compose container from before 0.4.0) is owned exactly while a
     container of that name exists -- a deleted standalone container really is
     gone from `docker ps -a`.
+
+    `name` is the container name last recorded for the entity. A hidden one
+    (`parse.container_is_hidden`) owns nothing, and neither does a limit sensor
+    whose container was read to have no limit.
     """
+    if name is not None and container_is_hidden(name):
+        return False
     body = next((suffix.removeprefix(p) for p in _CONTAINER_PREFIXES if suffix.startswith(p)), None)
     if body is None:
         return False
+    if suffix.startswith("container_ram_limit_"):
+        container = find_container_by_key(snapshot, body) or find_container(snapshot, body)
+        if container is not None and snapshot.container_limits.get(container.name) == 0:
+            return False
     if body.startswith("compose:"):
         try:
             owner = json.loads(body.removeprefix("compose:"))[0]
         except (ValueError, IndexError, TypeError):
             return False
-        return any(stack_key(stack) == owner for stack in snapshot.stacks)
-    return any(container.name == body for container in snapshot.containers)
+        return find_stack_by_key(snapshot, owner) is not None
+    return find_container(snapshot, body) is not None
 
 
 def expected_keys(entry: UnraidConfigEntry, snapshot: Snapshot) -> set[str]:
@@ -156,7 +171,7 @@ def async_prune_stale(hass: HomeAssistant, entry: UnraidConfigEntry) -> None:
         return
     prefix = entry.entry_id + "_"
     expected = {prefix + key for key in expected_keys(entry, snapshot)}
-    failures = snapshot.failed | snapshot.telemetry.failed | snapshot.inventory.failed
+    failures = snapshot.unconfirmed | snapshot.telemetry.failed | snapshot.inventory.failed
     registry = er.async_get(hass)
     now = dt_util.utcnow()
     clocks: dict[str, datetime] = {}
@@ -172,7 +187,8 @@ def async_prune_stale(hass: HomeAssistant, entry: UnraidConfigEntry) -> None:
         sections = _sections(_ENTITY_SECTIONS, suffix)
         if sections is None:
             continue
-        if not sections & failures and _container_still_owned(suffix, snapshot):
+        if not sections & failures and _container_still_owned(
+                suffix, snapshot, recorded_identity(item).get("name")):
             continue                       # a stack that is down, not an orphan
         if sections & failures:
             # Not judged this poll. The clock is neither started nor reset --
@@ -287,6 +303,6 @@ def can_remove_device(entry: UnraidConfigEntry, device: dr.DeviceEntry) -> bool:
         if (DOMAIN, identifier) in expected:
             return False
         sections = _sections(_DEVICE_SECTIONS, identifier.removeprefix(entry.entry_id + "_"))
-        if sections is None or sections & snapshot.failed:
+        if sections is None or sections & snapshot.unconfirmed:
             return False
     return True

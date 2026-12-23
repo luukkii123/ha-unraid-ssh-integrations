@@ -36,7 +36,7 @@ def keys():
         "private_key": private,
         "public_key": public,
         "host_key": host_key,
-        "scan_interval": 30,
+        "scan_interval": 60,
     }
 
 

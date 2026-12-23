@@ -151,21 +151,12 @@ def expected_keys(fast: UnraidCoordinator, snapshot: Snapshot) -> set[str]:
     return {key for key, _ in _plan(None, fast, snapshot, None)}
 
 
-def _build(updates: UpdateCoordinator, fast: UnraidCoordinator) -> Callable[[UpdateState], dict[str, ContainerUpdate]]:
-    def build(state: UpdateState) -> dict[str, ContainerUpdate]:
-        snapshot = fast.data
-        if snapshot is None:
-            return {}
-        return {key: make() for key, make in _plan(updates, fast, snapshot, state) if make is not None}
-
-    return build
-
-
 async def async_setup_entry(hass: HomeAssistant, entry: UnraidConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     runtime = entry.runtime_data
+    fast = runtime.coordinator
     track_new(
         runtime.updates,
         async_add_entities,
-        _build(runtime.updates, runtime.coordinator),
-        listen_to=(runtime.coordinator,),
+        lambda state: _plan(runtime.updates, fast, fast.data, state) if fast.data else (),
+        listen_to=(fast,),
     )

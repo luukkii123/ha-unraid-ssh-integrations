@@ -30,6 +30,7 @@ def async_reconcile_devices(hass: HomeAssistant, entry: UnraidConfigEntry) -> No
     snapshot = coordinator.data
     if not coordinator.last_update_success or snapshot is None:
         return
+    coordinator.compose_names = None
     devices, entities = dr.async_get(hass), er.async_get(hass)
     own_devices = dr.async_entries_for_config_entry(devices, entry.entry_id)
     by_identifier = {identifier: device for device in own_devices for identifier in device.identifiers}
@@ -57,7 +58,7 @@ def async_reconcile_devices(hass: HomeAssistant, entry: UnraidConfigEntry) -> No
             and not device.connections
         )
 
-    if "docker" not in snapshot.failed:
+    if "docker" not in snapshot.unconfirmed:
         current = {container.name: container for container in snapshot.containers}
         for container in current.values():
             if (not container_assignment_complete(snapshot, container)
@@ -82,25 +83,25 @@ def async_reconcile_devices(hass: HomeAssistant, entry: UnraidConfigEntry) -> No
                 if existing:
                     remember_container_identity(coordinator, container, existing)
                 target(domain, role + "_" + key, device_id)
-        if not {"compose", "stacks"} & snapshot.failed:
+        if not {"compose", "stacks"} & snapshot.unconfirmed:
             for stack in snapshot.stacks:
                 ensure(stack_device(coordinator, stack))
-    if "gpu" not in snapshot.failed:
+    if "gpu" not in snapshot.unconfirmed:
         for gpu in snapshot.gpus:
             for metric in ("util", "vram", "temp", "power", "fan"):
                 target("sensor", f"gpu_{metric}_{gpu.index}", runtime.server_device_id)
             suffix = f"gpu_{gpu.index}"
             if (device := by_identifier.get((DOMAIN, entry.entry_id + "_" + suffix))) and owned_legacy(device, suffix):
                 cleanup.add(device.id)
-    if "shares" not in snapshot.failed:
+    if "shares" not in snapshot.unconfirmed:
         for share in snapshot.shares:
             device_id = ensure(share_device(coordinator, share))
             for metric in ("used", "free"):
                 target("sensor", f"share_{metric}_{share.name}", device_id)
-    if "disks" not in snapshot.failed:
+    if "disks" not in snapshot.unconfirmed:
         for disk in snapshot.disks:
             ensure(disk_device(coordinator, disk))
-    if "vms" not in snapshot.failed:
+    if "vms" not in snapshot.unconfirmed:
         for vm in snapshot.vms:
             ensure(vm_device(coordinator, vm))
 

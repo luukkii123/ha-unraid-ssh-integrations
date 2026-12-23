@@ -70,7 +70,7 @@
           "update_interval": "Update-Prüfintervall"
         },
         "data_description": {
-          "scan_interval": "Sekunden zwischen zwei SSH-Abfragen von System, Platten, Containern und VMs; Standard 30, erlaubt 10 bis 300.",
+          "scan_interval": "Sekunden zwischen zwei SSH-Abfragen von System, Platten, Containern und VMs; Standard 60, erlaubt 10 bis 300.",
           "update_interval": "Stunden zwischen zwei Prüfungen der Container-Images gegen ihre Registries; Standard 6, erlaubt 1 bis 24. Der Knopf am Server-Gerät prüft jederzeit sofort."
         }
       }
@@ -351,6 +351,9 @@
       "stack_restart": {
         "name": "Neustart"
       },
+      "refresh": {
+        "name": "Jetzt aktualisieren"
+      },
       "check_updates": {
         "name": "Updates jetzt prüfen"
       },
@@ -409,6 +412,9 @@
     }
   },
   "exceptions": {
+    "refresh_failed": {
+      "message": "Der Server konnte nicht abgefragt werden. Unraid-Verbindung prüfen und erneut versuchen."
+    },
     "server_action_busy": {
       "message": "Eine Serveraktion läuft bereits. Warten und Serverzustand prüfen."
     },

@@ -193,7 +193,7 @@ class UpdateQueue:
                     await self.changed()
                     await self.fast.async_request_refresh()
                     await self.updates.async_request_refresh()
-                    if not self.fast.last_update_success or not self.updates.last_update_success or {"docker", "compose", "stacks"} & self.fast.data.failed:
+                    if not self.fast.last_update_success or not self.updates.last_update_success or {"docker", "compose", "stacks"} & self.fast.data.unconfirmed:
                         raise actions.ActionError("Prüfung nicht erreichbar. Auftrag bleibt aktiv; Verbindung prüfen.")
                     container = find_container_by_key(self.fast.data, job["key"])
                     status = self.updates.data.images.get(container.name) if self.updates.data and container else None

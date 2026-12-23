@@ -70,13 +70,6 @@ def expected_keys(coordinator: UnraidCoordinator, snapshot: Snapshot) -> set[str
     return {key for key, _ in _plan(coordinator, snapshot)}
 
 
-def _build(coordinator: UnraidCoordinator) -> Callable[[Snapshot], dict[str, UnraidBinarySensor]]:
-    def build(snapshot: Snapshot) -> dict[str, UnraidBinarySensor]:
-        return {key: make() for key, make in _plan(coordinator, snapshot)}
-
-    return build
-
-
 async def async_setup_entry(hass: HomeAssistant, entry: UnraidConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = entry.runtime_data.coordinator
-    track_new(coordinator, async_add_entities, _build(coordinator))
+    track_new(coordinator, async_add_entities, partial(_plan, coordinator))

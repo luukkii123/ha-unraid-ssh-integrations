@@ -25,7 +25,7 @@ class Store:
 def fixture(count=3, failed=None):
     containers = [Container(f'c{i}', 'running', 'example/app', None, None) for i in range(count)]
     client = SimpleNamespace(run=AsyncMock(return_value=CommandResult(0, 'verifying', '')))
-    fast = SimpleNamespace(data=SimpleNamespace(containers=tuple(containers),stacks=(),failed=frozenset()), client=client,
+    fast = SimpleNamespace(data=Snapshot(None, (), (), None, None, None, None, (), (), (), tuple(containers), (), frozenset()), client=client,
                            last_update_success=True, async_request_refresh=AsyncMock())
     updates = SimpleNamespace(last_update_success=True, async_request_refresh=AsyncMock(),
         data=SimpleNamespace(images={c.name: ImageStatus(c.name,'example/app','sha256:a','sha256:a',False) for c in containers}))

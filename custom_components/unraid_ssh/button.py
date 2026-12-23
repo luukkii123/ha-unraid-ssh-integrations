@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Iterator
 from functools import partial
 from typing import Any
@@ -14,7 +15,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import actions
 from .server_actions import ServerAction, ServerActionError, server_action_command
 from .ssh import SSHError
-from .const import CONTAINER_ACTION_TIMEOUT, STACK_ACTION_TIMEOUT, VM_ACTION_TIMEOUT
+from .const import CONTAINER_ACTION_TIMEOUT, DOMAIN, POLL_TIMEOUT, STACK_ACTION_TIMEOUT, VM_ACTION_TIMEOUT
 from .coordinator import UnraidConfigEntry, UnraidCoordinator
 from .entity import (
     VmMetadataMixin, vm_device, ContainerPictureMixin, UnraidEntity, can_register_container,
@@ -37,6 +38,27 @@ class CheckUpdatesButton(UnraidEntity, ButtonEntity):
         await updates.async_check_now()
         if not updates.last_update_success:
             raise HomeAssistantError(f"unraid_ssh: update check failed: {updates.last_exception}")
+
+
+REFRESH = ButtonEntityDescription(key="refresh")
+
+
+class RefreshButton(UnraidEntity, ButtonEntity):
+    """Polls the server now and returns once the new values are in place."""
+
+    @property
+    def available(self) -> bool:
+        """Also after a failed poll: that is when somebody wants to try again."""
+        return True
+
+    async def async_press(self) -> None:
+        # The poll is a task of its own: a press that gives up, or whose caller
+        # goes away, must not cancel it for everybody else.
+        poll = self.coordinator.entry.async_create_background_task(
+            self.hass, self.coordinator.async_check_now(), "unraid_ssh refresh")
+        done, _ = await asyncio.wait({poll}, timeout=POLL_TIMEOUT)
+        if not done or poll.cancelled() or poll.exception() or not self.coordinator.last_update_success:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="refresh_failed")
 
 
 UPDATE_ALL = ButtonEntityDescription(key="update_all")
@@ -210,12 +232,13 @@ def _plan(coordinator: UnraidCoordinator, snapshot: Snapshot) -> Iterator[tuple[
         yield force_key, partial(VmForceStopButton, coordinator, VM_FORCE_STOP,
                                  vm_device(coordinator, vm), force_key, vm.name, find_vm)
     yield UPDATE_ALL.key, partial(UpdateAllButton, coordinator, UPDATE_ALL, server_device(coordinator), UPDATE_ALL.key)
+    yield REFRESH.key, partial(RefreshButton, coordinator, REFRESH, server_device(coordinator), REFRESH.key)
     yield CHECK.key, partial(CheckUpdatesButton, coordinator, CHECK, server_device(coordinator), CHECK.key)
     for container in snapshot.containers:
         key = f"restart_container_{container_key(snapshot, container)}"
         make = partial(ContainerRestartButton, coordinator, container)
         yield key, make if can_register_container(coordinator, container, "button") else None
-    readable = not {"docker", "compose", "stacks"} & snapshot.failed
+    readable = not {"docker", "compose", "stacks"} & snapshot.unconfirmed
     for stack in snapshot.stacks:
         key = stack_key(stack)
         make = partial(RestartButton, coordinator, STACK_RESTART, stack_device(coordinator, stack),
@@ -232,5 +255,4 @@ def expected_keys(coordinator: UnraidCoordinator, snapshot: Snapshot) -> set[str
 
 async def async_setup_entry(hass: HomeAssistant, entry: UnraidConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = entry.runtime_data.coordinator
-    track_new(coordinator, async_add_entities,
-              lambda snapshot: {key: make() for key, make in _plan(coordinator, snapshot) if make is not None})
+    track_new(coordinator, async_add_entities, partial(_plan, coordinator))

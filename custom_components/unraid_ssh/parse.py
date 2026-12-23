@@ -491,6 +491,14 @@ class Container:
     managed: str = ""           # net.unraid.docker.managed label, "" for anything Unraid does not own
 
 
+_HIDDEN_CONTAINER_PREFIXES: Final = ("test-", "dev-")
+
+
+def container_is_hidden(name: str) -> bool:
+    """Throwaway containers of test and development runs, by naming convention."""
+    return name.startswith(_HIDDEN_CONTAINER_PREFIXES)
+
+
 def container_is_owned(container: Container) -> bool:
     """Whether anything on the server claims this container as its own.
 
@@ -499,9 +507,10 @@ def container_is_owned(container: Container) -> bool:
     one of Docker's generated `adjective_scientist` names. Those live for
     seconds to minutes; catching one mid-poll used to leave a switch and a
     restart button behind for good, and half this server's Home Assistant
-    devices were such leftovers before 0.5.0.
+    devices were such leftovers before 0.5.0. Test and development containers
+    never count, whatever labels they carry.
     """
-    return bool(container.project or container.managed)
+    return bool(container.project or container.managed) and not container_is_hidden(container.name)
 
 
 def parse_containers(text: str) -> list[Container]:
@@ -728,7 +737,9 @@ def parse_inventory(text: str) -> list[InventoryRow]:
         parts = line.split("\t")
         if len(parts) != 3:
             continue
-        out.append(InventoryRow(name=parts[0].lstrip("/"), image_ref=parts[1], image_id=parts[2]))
+        name = parts[0].lstrip("/")
+        if not container_is_hidden(name):
+            out.append(InventoryRow(name=name, image_ref=parts[1], image_id=parts[2]))
     return out
 
 
@@ -834,10 +845,14 @@ def parse_vm_stats(text: str) -> dict[str, VmResourceSample]:
 
 
 def parse_docker_limits(text: str) -> dict[str, int]:
-    """Only targeted HostConfig.Memory, not docker stats' host-capacity fallback."""
+    """Targeted HostConfig.Memory, not docker stats' host-capacity fallback.
+
+    0 is Docker's own "no limit" and is kept: it is what tells a container
+    without a limit from one whose row is missing.
+    """
     result = {}
     for line in text.splitlines():
         parts = line.split("\t")
-        if len(parts) == 2 and parts[1].isdecimal() and int(parts[1]) > 0:
+        if len(parts) == 2 and parts[1].isdecimal():
             result[parts[0].removeprefix("/")] = int(parts[1])
     return result

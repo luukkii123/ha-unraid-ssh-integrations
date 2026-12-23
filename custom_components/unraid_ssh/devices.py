@@ -8,9 +8,9 @@ from .parse import Container
 
 def container_assignment_complete(snapshot: Snapshot, container: Container | None) -> bool:
     """Project members need stack metadata to resolve their stable folder ID."""
-    return "docker" not in snapshot.failed and (
+    return "docker" not in snapshot.unconfirmed and (
         (container is not None and not container.project)
-        or not {"compose", "stacks"} & snapshot.failed
+        or not {"compose", "stacks"} & snapshot.unconfirmed
     )
 
 

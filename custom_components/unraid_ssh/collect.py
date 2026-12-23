@@ -176,6 +176,18 @@ _STACK_FILES_LOOP = (
     'done'
 )
 
+# The worker's cap and the command's own timeout are the same number, so that
+# neither silently undercuts the other.
+_DOCKER_STATS_SECONDS = 6
+_DOCKER_LIMITS_SECONDS = 3
+# A container removed between the two calls only loses its own row: `docker
+# inspect` still prints the others but exits 1, which would drop the section.
+_DOCKER_LIMITS = (
+    "ids=$(docker ps -aq) || exit; [ -n \"$ids\" ] || exit 0; "
+    "{ errors=$(docker inspect --format '{{.Name}}{{\"\\t\"}}{{.HostConfig.Memory}}' $ids 2>&1 >&3); } 3>&1 "
+    "|| ! grep -qvi 'no such object' <<< \"$errors\""
+)
+
 # Inner timeouts stay in the worker's group; only its outer timeout creates a
 # group and supplies the forced-kill grace for every nested command.
 SECTIONS: tuple[tuple[str, str], ...] = (
@@ -188,10 +200,8 @@ SECTIONS: tuple[tuple[str, str], ...] = (
     ("gpu", f"nvidia-smi --query-gpu={_GPU_QUERY} --format=csv,noheader,nounits"),
     ("sensors", _SENSORS_LOOP),
     ("docker", f"docker ps -a --format '{_DOCKER_FORMAT}'"),
-    ("docker_stats", "LC_ALL=C timeout --foreground 8 docker stats --no-stream --format '{{json .}}'"),
-    ("docker_limits", "timeout --foreground 3 bash -o pipefail -c " + shlex.quote(
-        "ids=$(docker ps -q) || exit; [ -n \"$ids\" ] || exit 0; "
-        "docker inspect --format '{{.Name}}{{\"\\t\"}}{{.HostConfig.Memory}}' $ids")),
+    ("docker_stats", f"LC_ALL=C timeout --foreground {_DOCKER_STATS_SECONDS} docker stats --no-stream --format '{{{{json .}}}}'"),
+    ("docker_limits", f"timeout --foreground {_DOCKER_LIMITS_SECONDS} bash -o pipefail -c " + shlex.quote(_DOCKER_LIMITS)),
     ("vm_stats", "LC_ALL=C timeout --foreground 5 virsh domstats --cpu-total --balloon --vcpu --interface --block"),
     ("icons", _ICON_METADATA_COMMAND),
     ("compose", "docker compose ls -a --format json"),
@@ -238,7 +248,7 @@ def build_state_command(*, include_inventory: bool = False, include_streams: boo
         return _build_sections(tuple(group)).rsplit("; ", 1)[0]
 
     def bounded(group, budget=800):
-        caps = {'docker_stats': 300, 'vm_stats': 200, 'dash_pools': 400, 'dash_streams': 300, 'inv_users': 50, 'inv_usb': 50, 'inv_coral': 50, 'inv_usb_mapping': 150}
+        caps = {'docker_stats': _DOCKER_STATS_SECONDS * 100, 'docker_limits': _DOCKER_LIMITS_SECONDS * 100, 'vm_stats': 200, 'dash_pools': 400, 'dash_streams': 300, 'inv_users': 50, 'inv_usb': 50, 'inv_coral': 50, 'inv_usb_mapping': 150}
         parts = [f'dashboard_clock; dashboard_deadline=$((dashboard_now+{budget}))',
                  'dashboard_names=(); dashboard_pids=(); dashboard_status=()']
         for name, command in group:
