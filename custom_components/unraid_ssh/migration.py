@@ -8,7 +8,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .const import DOMAIN
 from .coordinator import UnraidConfigEntry
-from .devices import container_assignment_complete
+from .devices import container_assignment_complete, device_belongs_only_to, device_info_fields
 from .model import container_key
 from .entity import (
     device_for_container,
@@ -36,11 +36,12 @@ def async_reconcile_devices(hass: HomeAssistant, entry: UnraidConfigEntry) -> No
     by_identifier = {identifier: device for device in own_devices for identifier in device.identifiers}
 
     def ensure(info: dr.DeviceInfo) -> str:
-        identifier = next(iter(info["identifiers"]))
+        fields = device_info_fields(info)
+        identifier = next(iter(fields["identifiers"]))
         device = by_identifier.get(identifier)
-        if device is None or runtime.device_infos.get(identifier[1]) != info:
-            device = devices.async_get_or_create(config_entry_id=entry.entry_id, **info)
-            runtime.device_infos[identifier[1]] = dict(info)
+        if device is None or runtime.device_infos.get(identifier[1]) != fields:
+            device = devices.async_get_or_create(config_entry_id=entry.entry_id, **fields)
+            runtime.device_infos[identifier[1]] = fields
             by_identifier[identifier] = device
         return device.id
 
@@ -53,7 +54,7 @@ def async_reconcile_devices(hass: HomeAssistant, entry: UnraidConfigEntry) -> No
 
     def owned_legacy(device: dr.DeviceEntry, suffix: str) -> bool:
         return (
-            device.config_entries == {entry.entry_id}
+            device_belongs_only_to(device, entry.entry_id)
             and device.identifiers == {(DOMAIN, entry.entry_id + "_" + suffix)}
             and not device.connections
         )

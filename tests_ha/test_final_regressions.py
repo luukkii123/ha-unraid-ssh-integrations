@@ -10,6 +10,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.entity_platform import async_get_platforms
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.unraid_ssh.devices import device_info_fields
 from custom_components.unraid_ssh import collect
 from custom_components.unraid_ssh.icon_cache import ContainerIconCache
 from custom_components.unraid_ssh.model import ImageStatus, build_snapshot
@@ -134,7 +135,7 @@ async def test_transport_failure_preserves_assignment_and_recovers_without_reloa
                   if item.entity_id in {before[suffix].entity_id for suffix in tracked}]
         assert len(loaded) == (0 if failure == 'docker' else 2)
         assert all(own_entities(hass, entry)[suffix].device_id == previous.id for suffix in tracked)
-        assert all(item.device_info['identifiers'] == previous.identifiers for item in loaded)
+        assert all(device_info_fields(item.device_info)['identifiers'] == previous.identifiers for item in loaded)
         assert lookup(hass, entry, '_stack_project') is None
         entry.runtime_data.coordinator.async_set_updated_data(collected_snapshot(monkeypatch))
         await hass.async_block_till_done()
@@ -143,7 +144,7 @@ async def test_transport_failure_preserves_assignment_and_recovers_without_reloa
                   if item.entity_id in {before[suffix].entity_id for suffix in tracked}]
         assert len(loaded) == 2
         assert all(own_entities(hass, entry)[suffix].device_id == stable.id for suffix in tracked)
-        assert all(item.device_info['identifiers'] == stable.identifiers for item in loaded)
+        assert all(device_info_fields(item.device_info)['identifiers'] == stable.identifiers for item in loaded)
         entry.runtime_data.coordinator.async_set_updated_data(failed_snapshot)
         await hass.async_block_till_done()
         for suffix in tracked:

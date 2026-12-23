@@ -25,7 +25,7 @@ from homeassistant.util import dt as dt_util
 from . import binary_sensor, button, sensor, switch, update
 from .const import DOMAIN, STALE_GRACE
 from .coordinator import UnraidConfigEntry
-from .devices import container_device_suffix, share_device_suffix
+from .devices import container_device_suffix, device_belongs_only_to, share_device_suffix
 from .entity import recorded_identity
 from .model import Snapshot, find_container, find_container_by_key, find_stack_by_key, stack_key
 from .parse import container_is_hidden
@@ -269,7 +269,7 @@ def _remove_empty_devices(hass: HomeAssistant, entry: UnraidConfigEntry, registr
     runtime = entry.runtime_data
     devices = dr.async_get(hass)
     for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
-        if device.id == runtime.server_device_id or device.config_entries != {entry.entry_id}:
+        if device.id == runtime.server_device_id or not device_belongs_only_to(device, entry.entry_id):
             continue
         # Include disabled entries and other integrations: an empty device is
         # one nothing points at any more. The shared "standalone containers"

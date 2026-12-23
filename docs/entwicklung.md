@@ -297,3 +297,8 @@ Entitäten unverändert. Integrations-Runner 4/4 Suites grün (HA 2026.7.0 und
 - **Zeitgrenzen:** `docker_stats` 6 s, `docker_limits` 3 s innerhalb der
   unveränderten 8-s-Gruppe. Ein Container, der zwischen `docker ps` und
   `docker inspect` verschwindet, verliert nur seine Zeile.
+- **Geräte lesen (0.11.1):** Neuere HA-Versionen lassen `device.config_entries` (ab
+  2026.10) und `DeviceInfo` als Dict (2026.12) nur noch übergangsweise zu und
+  durchsuchen bei jedem Zugriff alle geladenen Module nach dem Aufrufer, auch
+  wenn er längst gemeldet ist. Beides läuft deshalb nur über
+  `devices.device_info_fields` und `devices.device_belongs_only_to`.

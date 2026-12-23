@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from unraid_ssh import collect
-from unraid_ssh.devices import container_device_suffix, share_device_suffix
+from unraid_ssh.devices import (
+    container_device_suffix, device_belongs_only_to, device_info_fields, share_device_suffix,
+)
 from unraid_ssh.model import build_snapshot, stack_key
 from unraid_ssh.parse import Container
 
@@ -41,3 +45,16 @@ def test_share_devices_keep_distinct_complete_names():
     assert share_device_suffix("media") == "share_media"
     assert share_device_suffix("Media_Backup") == "share_Media_Backup"
     assert share_device_suffix("Media Backup") == "share_Media Backup"
+
+
+def test_devices_are_read_the_way_the_installed_home_assistant_wants():
+    """A dict and a set before, a dataclass and a single owner now."""
+    fields = {"identifiers": {("unraid_ssh", "e")}, "name": "x"}
+    assert device_info_fields(fields) == fields
+    assert device_info_fields(SimpleNamespace(as_dict=lambda: fields)) == fields
+
+    assert device_belongs_only_to(SimpleNamespace(config_entries={"e"}), "e")
+    assert not device_belongs_only_to(SimpleNamespace(config_entries={"e", "other"}), "e")
+    # No `config_entries` here: reading it is what costs the time.
+    assert device_belongs_only_to(SimpleNamespace(config_entry_id="e"), "e")
+    assert not device_belongs_only_to(SimpleNamespace(config_entry_id="other"), "e")

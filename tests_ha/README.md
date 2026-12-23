@@ -11,6 +11,7 @@ Flags und decken Teilfehler, Fremdeigentümer und verschwundene Container ab.
 | --- | --- | --- | --- |
 | 2026.7.0 | 3.14 | 0.13.344 | 2.24.0 |
 | 2026.9.2 | 3.14 | 0.13.365 | 2.24.0 |
+| 2026.10.4 | 3.14 | 0.13.375 | 2.24.0 |
 
 Der Resolver installiert Core und Testplugin gemeinsam; `pip check` muss grün
 sein. Transitive HA-Pakete (z. B. `habluetooth`) hält die von Home Assistant

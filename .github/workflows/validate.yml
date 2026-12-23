@@ -39,6 +39,8 @@ jobs:
             plugin: "0.13.344"
           - ha: "2026.9.2"
             plugin: "0.13.365"
+          - ha: "2026.10.4"
+            plugin: "0.13.375"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build resolved Python 3.14 / HA environment (includes PHP)

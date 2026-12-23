@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from custom_components.unraid_ssh.devices import device_info_fields
 from custom_components.unraid_ssh.coordinator import UpdateState
 from custom_components.unraid_ssh.entity import (
     device_for_container,
@@ -90,10 +91,11 @@ def test_child_devices_use_translatable_type_names_and_stable_identifiers():
     )
 
     for info, identifier, translation_key, component in cases:
-        assert info["identifiers"] == {("unraid_ssh", identifier)}
-        assert "name" not in info
-        assert info["translation_key"] == translation_key
-        assert info["translation_placeholders"] == {
+        fields = device_info_fields(info)
+        assert fields["identifiers"] == {("unraid_ssh", identifier)}
+        assert "name" not in fields
+        assert fields["translation_key"] == translation_key
+        assert fields["translation_placeholders"] == {
             "prefix": "My Unraid",
             "component": component,
         }
@@ -113,7 +115,7 @@ def test_switches_keep_each_standalone_container_on_its_own_device():
     }
     for name in ("alpha", "beta"):
         entity = entities[f"container_{name}"]
-        assert entity.device_info["identifiers"] == {("unraid_ssh", "entry-1_container_" + name)}
+        assert device_info_fields(entity.device_info)["identifiers"] == {("unraid_ssh", "entry-1_container_" + name)}
         # The device carries the container's name; the switch says what it
         # switches -- "Status", on/off -- instead of repeating the device.
         assert entity.translation_key == "standalone_container"
@@ -124,11 +126,11 @@ def test_orphan_compose_container_stays_on_a_stack_device():
     snapshot = _snapshot(containers=(container,))
     coordinator = _Coordinator(_Entry(), snapshot)
 
-    info = device_for_container(coordinator, container)
+    fields = device_info_fields(device_for_container(coordinator, container))
 
-    assert info["identifiers"] == {("unraid_ssh", "entry-1_stack_orphan")}
-    assert info["translation_key"] == "stack"
-    assert info["translation_placeholders"]["component"] == "orphan"
+    assert fields["identifiers"] == {("unraid_ssh", "entry-1_stack_orphan")}
+    assert fields["translation_key"] == "stack"
+    assert fields["translation_placeholders"]["component"] == "orphan"
 
 
 def test_share_and_gpu_sensors_move_to_their_specified_devices_without_new_ids():
@@ -146,7 +148,7 @@ def test_share_and_gpu_sensors_move_to_their_specified_devices_without_new_ids()
 
     gpu_util = entities["gpu_util_0"]
     assert gpu_util.unique_id == "entry-1_gpu_util_0"
-    assert gpu_util.device_info["identifiers"] == {("unraid_ssh", "entry-1")}
+    assert device_info_fields(gpu_util.device_info)["identifiers"] == {("unraid_ssh", "entry-1")}
     assert gpu_util.translation_placeholders == {"gpu": "Example GPU", "index": "0"}
 
 

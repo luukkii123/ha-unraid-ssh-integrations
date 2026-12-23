@@ -9,6 +9,7 @@ import json
 import sys
 import threading
 
+from homeassistant.helpers import device_registry as dr, entity_registry as er, frame
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.unraid_ssh import model, parse
@@ -144,4 +145,40 @@ async def test_one_registry_walk_for_compose_names_per_poll(hass, monkeypatch, t
     await entry.runtime_data.coordinator.async_refresh()
     await hass.async_block_till_done()
     assert len(walks) <= 1
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_poll_uses_no_deprecated_registry_access(hass, monkeypatch, tmp_path):
+    """Each reported access walks all loaded modules, even when already reported."""
+    entry = await start(hass, monkeypatch, tmp_path, 20)
+    reported = []
+    for module in (frame, dr, er):
+        monkeypatch.setattr(module, 'report_usage', lambda what, **kw: reported.append(what), raising=False)
+    await entry.runtime_data.coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert reported == []
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_device_infos_may_be_dataclasses_and_unchanged_devices_are_left_alone(hass, monkeypatch, tmp_path):
+    """The shape `DeviceInfo` has from 2026.12, on whatever version runs this."""
+    from custom_components.unraid_ssh import entity
+    from custom_components.unraid_ssh.migration import async_reconcile_devices
+
+    class Info:
+        __annotations__ = {'via_device_id': str} if 'via_device_id' in dr.DeviceInfo.__annotations__ else {}
+
+        def __init__(self, **fields):
+            self._fields = fields
+
+        def as_dict(self):
+            return dict(self._fields)
+
+    entry = await start(hass, monkeypatch, tmp_path, 20)
+    monkeypatch.setattr(entity, 'DeviceInfo', Info)
+    written = []
+    monkeypatch.setattr(dr.async_get(hass), 'async_get_or_create', lambda **kw: written.append(kw))
+    # Called directly: Home Assistant only logs what a listener raises.
+    async_reconcile_devices(hass, entry)
+    assert written == []
     await hass.config_entries.async_unload(entry.entry_id)

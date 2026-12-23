@@ -8,6 +8,7 @@ from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.unraid_ssh.devices import device_info_fields
 from custom_components.unraid_ssh.model import Stack
 from custom_components.unraid_ssh.parse import Container, Disk, Gpu, Share, Vm
 from test_device_naming import _snapshot
@@ -65,8 +66,7 @@ def legacy(hass):
 
 def lookup(hass, entry, suffix):
     return next((device for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
-                 if (DOMAIN, entry.entry_id + suffix) in device.identifiers
-                 and entry.entry_id in device.config_entries), None)
+                 if (DOMAIN, entry.entry_id + suffix) in device.identifiers), None)
 
 
 def own_entities(hass, entry):
@@ -186,7 +186,7 @@ async def test_partial_stack_setup_preserves_existing_assignments_and_recovery(
     for suffix, item in before.items():
         current = own_entities(hass, entry)[suffix]
         assert (current.entity_id, current.unique_id, current.device_id) == (item.entity_id, item.unique_id, previous.id)
-    assert all(entity.device_info['identifiers'] == previous.identifiers for entity in loaded)
+    assert all(device_info_fields(entity.device_info)['identifiers'] == previous.identifiers for entity in loaded)
     assert lookup(hass, entry, '_stack_project') is None
     # Successful Docker labels suffice for a free container even during stack failure.
     assert own_entities(hass, entry)['_container_beta'].device_id == lookup(hass, entry, '_container_beta').id
@@ -195,12 +195,12 @@ async def test_partial_stack_setup_preserves_existing_assignments_and_recovery(
     await hass.async_block_till_done()
     stable = lookup(hass, entry, '_stack_My Stack')
     assert all(own_entities(hass, entry)[suffix].device_id == stable.id for suffix in tracked)
-    assert all(entity.device_info['identifiers'] == stable.identifiers for entity in loaded)
+    assert all(device_info_fields(entity.device_info)['identifiers'] == stable.identifiers for entity in loaded)
     # A subsequent partial update also leaves loaded instances and IDs in place.
     fast.async_set_updated_data(stack_inventory(failed))
     await hass.async_block_till_done()
     assert all(own_entities(hass, entry)[suffix].device_id == stable.id for suffix in tracked)
-    assert all(entity.device_info['identifiers'] == stable.identifiers for entity in loaded)
+    assert all(device_info_fields(entity.device_info)['identifiers'] == stable.identifiers for entity in loaded)
     assert lookup(hass, entry, '_stack_project') is None
     fast.async_set_updated_data(stack_inventory())
     await hass.async_block_till_done()
@@ -306,7 +306,7 @@ async def test_loaded_switch_and_update_follow_stack_changes_and_new_share(hass,
               for entity in platform.entities.values()
               if entity.entity_id in {state.entity_id for state in after}]
     assert len(loaded) == 2
-    assert all(entity.device_info['identifiers'] == {(DOMAIN, entry.entry_id + '_stack_My Stack')}
+    assert all(device_info_fields(entity.device_info)['identifiers'] == {(DOMAIN, entry.entry_id + '_stack_My Stack')}
                for entity in loaded)
     assert lookup(hass, entry, '_share_New Share') is not None
     from homeassistant.helpers.entity_component import async_update_entity
@@ -316,6 +316,6 @@ async def test_loaded_switch_and_update_follow_stack_changes_and_new_share(hass,
     fast.async_set_updated_data(snapshot())
     await hass.async_block_till_done()
     assert all(s.attributes['friendly_name'].startswith('Example Unraid web') for s in states_for_entry(hass, entry))
-    assert all(entity.device_info['identifiers'] == {(DOMAIN, entry.entry_id + '_container_web')}
+    assert all(device_info_fields(entity.device_info)['identifiers'] == {(DOMAIN, entry.entry_id + '_container_web')}
                for entity in loaded)
     await hass.config_entries.async_unload(entry.entry_id)
