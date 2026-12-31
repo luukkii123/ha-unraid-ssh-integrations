@@ -20,6 +20,8 @@ from .model import container_key, container_updatable, find_stack, find_containe
 ACTIVE = {"queued", "preparing", "pulling", "updating", "recreating", "verifying"}
 TERMINAL = {"completed", "failed"}
 POLL_SECONDS = 3
+#: Registries limit requests; asking every few seconds would prolong the block.
+VERIFY_RETRY_SECONDS = 60
 
 
 def now() -> str:
@@ -240,4 +242,4 @@ class UpdateQueue:
                                      else "Verbindung oder Jobstatus unklar. Auftrag bleibt aktiv; Unraid-Verbindung prüfen. Nachfolgende Ziele warten.")
                 await self.changed()
             if job["state"] not in TERMINAL:
-                await asyncio.sleep(POLL_SECONDS)
+                await asyncio.sleep(VERIFY_RETRY_SECONDS if job["state"] == "verifying" else POLL_SECONDS)

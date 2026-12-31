@@ -235,7 +235,9 @@ class UpdateCoordinator(_ServerCoordinator[UpdateState]):
                 known = {status.image_ref: status.remote_digest for status in self.data.images.values()}
                 refs = [row.image_ref for row in inventory if row.name == only]
             remote_result = await self.client.run(build_remote_digest_command(refs), timeout=UPDATE_TIMEOUT)
-            remote = known | parse_remote_digests(split_output(remote_result.stdout).get("remote", ""))
+            answers = parse_remote_digests(split_output(remote_result.stdout).get("remote", ""))
+            # No answer (rate limit) must not erase the digest the update was offered for.
+            remote = known | {ref: digest for ref, digest in answers.items() if digest}
         except (SSHAuthError, SSHHostKeyError) as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except (SSHError, TruncatedOutput) as err:

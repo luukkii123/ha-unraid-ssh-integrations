@@ -183,7 +183,8 @@ async def test_inventory_failure_keeps_last_update_state_and_recovers(hass, fail
     assert coordinator.data.images == {}
 
 
-async def test_check_after_an_update_asks_for_one_image_and_keeps_the_rest(hass, monkeypatch):
+@pytest.mark.parametrize('answer', ['sha256:new', ''])
+async def test_check_after_an_update_asks_for_one_image_and_keeps_the_rest(hass, monkeypatch, answer):
     from custom_components.unraid_ssh import coordinator as module
     entry = MockConfigEntry(domain='unraid_ssh', title='Example Unraid', data={'host': 'example.invalid'})
     entry.add_to_hass(hass)
@@ -192,7 +193,7 @@ async def test_check_after_an_update_asks_for_one_image_and_keeps_the_rest(hass,
     class SSH:
         async def run(self, command, *, timeout):
             if command == 'remote':
-                return CommandResult(0, '@@@ remote\nexample/a\tsha256:new\n@@@ end\n', '')
+                return CommandResult(0, f'@@@ remote\nexample/a\t{answer}\n@@@ end\n', '')
             return CommandResult(0, '@@@ containers\n/a\texample/a\tid-a\n/b\texample/b\tid-b\n'
                                     '@@@ images\nid-a\texample/a@sha256:new\nid-b\texample/b@sha256:b1\n@@@ end\n', '')
     coordinator = module.UpdateCoordinator(hass, entry, SSH())
