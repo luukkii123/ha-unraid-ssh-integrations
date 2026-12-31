@@ -207,7 +207,7 @@ async def test_update_install_exposes_real_in_progress_without_invented_percenta
 
     fast.client.run = AsyncMock(side_effect=delayed_run)
     fast.async_refresh = AsyncMock()
-    slow.async_refresh = AsyncMock()
+    slow.async_check_container = AsyncMock()
     install = asyncio.create_task(update.async_install_with_progress(None, False))
     await started.wait()
     assert update.state_attributes['in_progress'] is True
@@ -220,7 +220,7 @@ async def test_update_install_exposes_real_in_progress_without_invented_percenta
     assert update.state_attributes['in_progress'] is False
     assert update.extra_state_attributes['update_state'] == 'completed'
     fast.async_refresh.assert_awaited_once()
-    slow.async_refresh.assert_awaited_once()
+    slow.async_check_container.assert_awaited_once_with('old-web')
     await hass.config_entries.async_unload(entry.entry_id)
 
 

@@ -70,7 +70,8 @@ def container_update_phases(container: Container, stack: Stack) -> tuple[str, st
     )
     compose = f'docker compose "$@" -p {_q(stack.name)}'
     service = _q(container.service)
-    return f"{prefix}{compose} pull {service}", f"{prefix}{compose} up -d --no-deps {service}"
+    # Compose versions without JSON progress ignore the variable.
+    return f"{prefix}COMPOSE_PROGRESS=json {compose} pull {service}", f"{prefix}{compose} up -d --no-deps {service}"
 
 
 # --- compose stacks -----------------------------------------------------------------

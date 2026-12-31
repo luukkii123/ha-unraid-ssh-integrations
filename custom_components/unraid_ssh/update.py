@@ -111,6 +111,11 @@ class ContainerUpdate(ContainerPictureMixin, CoordinatorEntity[UpdateCoordinator
         return bool(job and job["state"] in ACTIVE)
 
     @property
+    def update_percentage(self) -> int | None:
+        job = self._queue.target(self._container_key) if self._queue else None
+        return job.get("progress") if job else None
+
+    @property
     def extra_state_attributes(self) -> dict[str, Any]:
         attrs = super().extra_state_attributes or {}
         return {**attrs, **(self._queue.attributes(self._container_key) if self._queue else {})}

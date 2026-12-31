@@ -181,3 +181,24 @@ async def test_inventory_failure_keeps_last_update_state_and_recovers(hass, fail
     await coordinator.async_refresh()
     assert coordinator.last_update_success
     assert coordinator.data.images == {}
+
+
+async def test_check_after_an_update_asks_for_one_image_and_keeps_the_rest(hass, monkeypatch):
+    from custom_components.unraid_ssh import coordinator as module
+    entry = MockConfigEntry(domain='unraid_ssh', title='Example Unraid', data={'host': 'example.invalid'})
+    entry.add_to_hass(hass)
+    asked = []
+    monkeypatch.setattr(module, 'build_remote_digest_command', lambda refs: asked.append(refs) or 'remote')
+    class SSH:
+        async def run(self, command, *, timeout):
+            if command == 'remote':
+                return CommandResult(0, '@@@ remote\nexample/a\tsha256:new\n@@@ end\n', '')
+            return CommandResult(0, '@@@ containers\n/a\texample/a\tid-a\n/b\texample/b\tid-b\n'
+                                    '@@@ images\nid-a\texample/a@sha256:new\nid-b\texample/b@sha256:b1\n@@@ end\n', '')
+    coordinator = module.UpdateCoordinator(hass, entry, SSH())
+    coordinator.async_set_updated_data(module.UpdateState({
+        'a': ImageStatus('a', 'example/a', 'sha256:old', 'sha256:new', True),
+        'b': ImageStatus('b', 'example/b', 'sha256:b1', 'sha256:b2', True)}, None))
+    await coordinator.async_check_container('a')
+    assert asked == [['example/a']]
+    assert {name: s.update_available for name, s in coordinator.data.images.items()} == {'a': False, 'b': True}

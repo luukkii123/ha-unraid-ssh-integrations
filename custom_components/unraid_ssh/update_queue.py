@@ -1,8 +1,9 @@
 """Durable, serial update jobs; remote commands survive an HA reload.
 
-No byte progress is available from the template updater / Compose CLI. A job
-therefore exposes phases, never a guessed percentage. An uncertain remote
-result blocks the queue until observation establishes a terminal result.
+A job exposes phases, plus the measured download percentage while Compose
+pulls. The template updater reports nothing, so its jobs only have phases.
+An uncertain remote result blocks the queue until observation establishes a
+terminal result.
 """
 from __future__ import annotations
 
@@ -55,8 +56,27 @@ def launch_command(job: dict) -> str:
             f"nohup sh -c {shlex.quote(script)} </dev/null >{path}/log 2>&1 & fi")
 
 
+#: Mean over the layers that are fetched, each half download, half extraction.
+#: All layers are announced first, their sizes only when each one starts, so a
+#: byte-weighted value would jump backwards.
+_PULL_PERCENT = r'''
+/"parent_id"/ && !/"text":"Already exists"/ {
+  p = match($0, /"percent":[0-9]+/) ? substr($0, RSTART + 10, RLENGTH - 10) : 0
+  if (/"text":"Pull complete"/) v = 100
+  else if (/"text":"Extracting"/) v = 50 + p / 2
+  else if (/"text":"(Download complete|Verifying Checksum)"/) v = 50
+  else if (/"text":"Downloading"/) v = p / 2
+  else v = 0
+  if (!($4 in layer) || v > layer[$4]) layer[$4] = v
+}
+END { for (i in layer) { sum += layer[i]; n++ } if (n) printf "%d\n", sum / n }
+'''
+
+
 def status_command(job: dict) -> str:
-    return f"cat {shlex.quote(job_path(job['id']))}/status"
+    """First line the phase, second the pull percentage once it is known."""
+    path = shlex.quote(job_path(job["id"]))
+    return f"cat {path}/status && {{ awk -F'\"' {shlex.quote(_PULL_PERCENT)} {path}/log 2>/dev/null || true; }}"
 
 
 class UpdateQueue:
@@ -89,11 +109,14 @@ class UpdateQueue:
         completed = sum(j["state"] == "completed" for j in jobs)
         failed = sum(j["state"] == "failed" for j in jobs)
         total = len(jobs)
+        pulled = 0
+        if current:
+            pulled = 100 if current["state"] in {"recreating", "verifying"} else current.get("progress") or 0
         return {"active": any(j["state"] in ACTIVE for j in jobs),
                 "current_target": current["name"] if current else None,
                 "queued_count": sum(j["state"] == "queued" for j in jobs),
                 "completed_count": completed, "failed_count": failed, "total_count": total,
-                "progress_percent": (completed + failed) / total * 100 if total else None,
+                "progress_percent": ((completed + failed) * 100 + pulled) / total if total else None,
                 "blocked": any(j.get("last_error") and j["state"] in ACTIVE for j in jobs)}
 
     def attributes(self, key) -> dict:
@@ -103,7 +126,7 @@ class UpdateQueue:
                     "queued_at": None, "started_at": None, "finished_at": None, "last_error": None,
                     "update_queue": self.summary()}
         queued = [j for j in self.jobs if j["state"] == "queued"]
-        return {"update_state": job["state"], "progress_percent": None,
+        return {"update_state": job["state"], "progress_percent": job.get("progress"),
                 "queue_position": next((i + 1 for i, j in enumerate(queued) if j is job), None),
                 **{k: job.get(k) for k in ("queued_at", "started_at", "finished_at", "last_error")},
                 "update_queue": self.summary(), "stack_update_queue": self.summary(job["stack"])}
@@ -181,7 +204,8 @@ class UpdateQueue:
                 if job["state"] == "preparing":
                     await actions.run_action(self.fast.client, launch_command(job), 30)
                 result = await self.fast.client.run(status_command(job), timeout=30)
-                phase = result.stdout.strip()
+                phase, _, percent = result.stdout.strip().partition("\n")
+                job["progress"] = int(percent) if phase == "pulling" and percent.isdigit() else None
                 if result.exit_status or phase not in {"preparing", "pulling", "updating", "recreating", "verifying"} and not phase.startswith("failed:"):
                     raise actions.ActionError("Backendstatus fehlt. Auftrag bleibt aktiv; Unraid-Verbindung und Job prüfen.")
                 if phase.startswith("failed:"):
@@ -195,7 +219,7 @@ class UpdateQueue:
                     # Not async_request_refresh: its debouncer may skip the poll,
                     # and the old digest would then count as a failed update.
                     await self.fast.async_refresh()
-                    await self.updates.async_refresh()
+                    await self.updates.async_check_container(job["name"])
                     if not self.fast.last_update_success or not self.updates.last_update_success or {"docker", "compose", "stacks"} & self.fast.data.unconfirmed:
                         raise actions.ActionError("Prüfung nicht erreichbar. Auftrag bleibt aktiv; Verbindung prüfen.")
                     container = find_container_by_key(self.fast.data, job["key"])

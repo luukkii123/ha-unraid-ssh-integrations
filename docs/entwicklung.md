@@ -71,14 +71,18 @@ Phasen sind `idle`, `queued`, `preparing`, `pulling`, `updating`, `recreating`,
 `verifying`, `completed`, `failed`. Die Queue-Position zählt die noch wartenden
 Ziele ab 1. Der Server-Sensor „Update-Warteschlange“ sowie beide Update-All-
 Buttons liefern globale bzw. Stack-Zähler, aktuelles Ziel und Blockadestatus.
-Gesamtprozent bedeutet **abgearbeitete Ziele** (`completed + failed`) / `total`;
+Gesamtprozent bedeutet **abgearbeitete Ziele** (`completed + failed`) / `total`, das
+laufende Ziel zählt mit seinem Download-Anteil;
 Erfolg und Fehler werden getrennt gezählt. Nach Abschluss bleibt der Bericht
 bis zum nächsten neuen Auftrag sichtbar. Ohne aktiven Auftrag startet ein
 neuer Batch; innerhalb eines aktiven Batches werden neue Ziele angehängt.
 
 Compose veröffentlicht echte Pull-/Recreate-Phasen. Unraids Template-Updater
-liefert nur den laufenden Skriptzustand. Beide liefern keine belastbare
-Byteaggregation: `progress_percent` je Ziel bleibt ausdrücklich `null`.
+liefert nur den laufenden Skriptzustand, dort bleibt `progress_percent` `null`.
+Bei Compose ist `progress_percent` (und `update_percentage`) während `pulling` der
+gemessene Mittelwert über die zu ladenden Layer, je zur Hälfte Download und
+Entpacken; in allen anderen Phasen `null`. Danach wird nur das aktualisierte Image
+bei der Registry nachgefragt.
 Abgeschlossen bedeutet: Backendbefehl beendet **und** erneuter Inventar-/
 Registryvergleich bestätigt das installierte Image. Bekannt fehlgeschlagene
 Updates blockieren die übrigen Ziele nicht; Fehlertext und Zähler bleiben.

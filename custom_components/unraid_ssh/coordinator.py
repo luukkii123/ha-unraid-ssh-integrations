@@ -215,7 +215,14 @@ class UpdateCoordinator(_ServerCoordinator[UpdateState]):
             interval=timedelta(hours=int(setting(entry, CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL))),
         )
 
-    async def _async_poll(self) -> UpdateState:
+    async def async_check_container(self, name: str) -> None:
+        """After an update: ask the registry about this one image, keep the other answers."""
+        async with self._lock:
+            state = await self._async_poll(name)
+        self.async_set_updated_data(state)
+
+    async def _async_poll(self, only: str | None = None) -> UpdateState:
+        known: dict[str, str | None] = {}
         try:
             inventory_result = await self.client.run(build_inventory_command(), timeout=POLL_TIMEOUT * 3)
             sections = split_output(inventory_result.stdout)
@@ -224,8 +231,11 @@ class UpdateCoordinator(_ServerCoordinator[UpdateState]):
             inventory = parse_inventory(sections.get("containers", ""))
             digests = parse_image_digests(sections.get("images", ""))
             refs = refs_to_check(inventory, digests)
+            if only and self.data:
+                known = {status.image_ref: status.remote_digest for status in self.data.images.values()}
+                refs = [row.image_ref for row in inventory if row.name == only]
             remote_result = await self.client.run(build_remote_digest_command(refs), timeout=UPDATE_TIMEOUT)
-            remote = parse_remote_digests(split_output(remote_result.stdout).get("remote", ""))
+            remote = known | parse_remote_digests(split_output(remote_result.stdout).get("remote", ""))
         except (SSHAuthError, SSHHostKeyError) as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except (SSHError, TruncatedOutput) as err:

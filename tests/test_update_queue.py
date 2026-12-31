@@ -27,7 +27,7 @@ def fixture(count=3, failed=None):
     client = SimpleNamespace(run=AsyncMock(return_value=CommandResult(0, 'verifying', '')))
     fast = SimpleNamespace(data=Snapshot(None, (), (), None, None, None, None, (), (), (), tuple(containers), (), frozenset()), client=client,
                            last_update_success=True, async_request_refresh=AsyncMock(), async_refresh=AsyncMock())
-    updates = SimpleNamespace(last_update_success=True, async_request_refresh=AsyncMock(), async_refresh=AsyncMock(),
+    updates = SimpleNamespace(last_update_success=True, async_request_refresh=AsyncMock(), async_check_container=AsyncMock(),
         data=SimpleNamespace(images={c.name: ImageStatus(c.name,'example/app','sha256:a','sha256:a',False) for c in containers}))
     hass = SimpleNamespace(async_create_background_task=lambda coro, name: asyncio.create_task(coro))
     queue = q.UpdateQueue(hass, None, fast, updates, Store())
@@ -192,7 +192,7 @@ def test_verification_polls_even_when_the_debouncer_would_skip():
         queue, containers = fixture(1)
         stale = queue.updates.data.images['c0']
         queue.updates.data.images['c0'] = ImageStatus('c0', 'example/app', 'sha256:a', 'sha256:b', True)
-        queue.updates.async_refresh.side_effect = lambda: queue.updates.data.images.update(c0=stale)
+        queue.updates.async_check_container.side_effect = lambda name: queue.updates.data.images.update(c0=stale)
         await queue.enqueue(containers)
         await queue.run()
         assert queue.jobs[0]['state'] == 'completed'
@@ -208,3 +208,43 @@ def test_failed_job_names_a_log_that_holds_the_reason(tmp_path, monkeypatch):
         time.sleep(.01)
     assert (tmp_path/'j'/'log').read_text() == 'reason\n'
     assert (tmp_path/'j'/'log').stat().st_mode & 0o077 == 0
+
+
+LOG = """{"id":"web","text":"Pulling"}
+{"id":"aaa","parent_id":"web","text":"Already exists","percent":100}
+{"id":"bbb","parent_id":"web","text":"Pulling fs layer"}
+{"id":"ccc","parent_id":"web","text":"Pulling fs layer"}
+{"id":"bbb","parent_id":"web","text":"Downloading","status":"[=> ] 1kB/2kB","current":1,"total":2,"percent":50}
+{"id":"ccc","parent_id":"web","text":"Extracting","status":"[=> ] 1kB/2kB","current":1,"total":2,"percent":50}
+{"id":"ccc","parent_id":"web","text":"Downloading","status":"retry","current":1,"total":9,"percent":10}
+"""
+
+
+@pytest.mark.parametrize('log, expected', [(LOG, 'pulling\n50\n'), ('a Pulling\n', 'pulling\n'), (None, 'pulling\n')])
+def test_status_reports_the_measured_pull_percentage(tmp_path, monkeypatch, log, expected):
+    monkeypatch.setattr(q, 'job_path', lambda job: str(tmp_path))
+    (tmp_path/'status').write_text('pulling\n')
+    if log: (tmp_path/'log').write_text(log)
+    run = subprocess.run(['sh', '-c', q.status_command({'id': 'j'})], capture_output=True, text=True)
+    assert (run.returncode, run.stdout) == (0, expected)
+    (tmp_path/'status').unlink()
+    assert subprocess.run(['sh', '-c', q.status_command({'id': 'j'})], capture_output=True).returncode
+
+
+def test_percentage_is_shown_while_pulling_only(monkeypatch):
+    async def scenario():
+        queue, containers = fixture(2)
+        await queue.enqueue(containers)
+        seen = []
+        answers = iter(['', 'pulling\n40\n', 'recreating\n100\n', 'verifying\n100\n'])
+        async def run(command, **kwargs):
+            return CommandResult(0, next(answers, 'verifying'), '')
+        queue.fast.client.run.side_effect = run
+        monkeypatch.setattr(q, 'POLL_SECONDS', 0)
+        key = queue.jobs[0]['key']
+        queue.listen(lambda: seen.append((queue.attributes(key)['update_state'], queue.attributes(key)['progress_percent'], queue.summary()['progress_percent'])))
+        await queue.run()
+        assert ('pulling', 40, 20) in seen and ('recreating', None, 50) in seen
+        assert queue.summary()['progress_percent'] == 100
+        queue.updates.async_check_container.assert_any_await('c0')
+    asyncio.run(scenario())
