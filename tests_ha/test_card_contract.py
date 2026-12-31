@@ -184,7 +184,7 @@ async def test_update_follows_recreated_container_and_install_uses_current_servi
     slow.async_request_refresh = AsyncMock()
     await update.async_install(None, False)
     command = next(call.args[0] for call in fast.client.run.call_args_list if 'nohup' in call.args[0])
-    assert ' pull web' in command and ' up -d web' in command
+    assert ' pull web' in command and ' up -d --no-deps web' in command
     assert update.in_progress and update.extra_state_attributes['update_state'] in {'preparing','pulling'}
     fast.async_request_refresh.assert_not_awaited()
     slow.async_request_refresh.assert_not_awaited()
@@ -206,8 +206,8 @@ async def test_update_install_exposes_real_in_progress_without_invented_percenta
         return CommandResult(0, 'verifying', '')
 
     fast.client.run = AsyncMock(side_effect=delayed_run)
-    fast.async_request_refresh = AsyncMock()
-    slow.async_request_refresh = AsyncMock()
+    fast.async_refresh = AsyncMock()
+    slow.async_refresh = AsyncMock()
     install = asyncio.create_task(update.async_install_with_progress(None, False))
     await started.wait()
     assert update.state_attributes['in_progress'] is True
@@ -219,8 +219,8 @@ async def test_update_install_exposes_real_in_progress_without_invented_percenta
     await entry.runtime_data.queue._task
     assert update.state_attributes['in_progress'] is False
     assert update.extra_state_attributes['update_state'] == 'completed'
-    fast.async_request_refresh.assert_awaited_once()
-    slow.async_request_refresh.assert_awaited_once()
+    fast.async_refresh.assert_awaited_once()
+    slow.async_refresh.assert_awaited_once()
     await hass.config_entries.async_unload(entry.entry_id)
 
 

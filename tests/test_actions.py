@@ -124,59 +124,7 @@ def test_plain_compose_keeps_odd_paths_and_needs_no_space_collapse():
     assert actions.stack_down_cmd(empty) == "docker compose -p odd down"
 
 
-def test_container_update_compose_pulls_and_recreates_one_service():
-    """The optional --env-file rides in the positional parameters.
-
-    `set --` leaves none, and `"$@"` then expands to zero words -- while a
-    shell variable would have needed to stay unquoted to do the same, which
-    would split any path with a space. Everything is shell-quoted; nothing in
-    this command depends on a path being harmless.
-    """
-    cmd = actions.container_update_cmd(WEB, STACK)
-    assert cmd == (
-        "if [ -f /boot/config/plugins/compose.manager/projects/Webstack/.env ]; then "
-        "set -- --env-file /boot/config/plugins/compose.manager/projects/Webstack/.env; "
-        "else set --; fi && "
-        "cd /boot/config/plugins/compose.manager/projects/Webstack && "
-        'docker compose "$@" -p webstack -f /x/docker-compose.yml pull web && '
-        'docker compose "$@" -p webstack -f /x/docker-compose.yml up -d web'
-    )
-
-
-def test_container_update_quotes_a_folder_with_a_space():
-    """A compose.manager folder with a space must stay one word everywhere:
-    in the `[ -f ... ]` test, in the `set --` line and in `cd`."""
-    folder = "/mnt/user/appdata/Stack Delta/"
-    stack = Stack(name="stack-delta", manager_name="stack_delta", folder=folder, autostart=True,
-                  present=True, running=1,
-                  config_files=("/mnt/user/appdata/Stack Delta/docker-compose.yml",), containers=())
-    web = Container("stack-delta-web-1", "running", "img", "stack-delta", "web")
-    assert actions.container_update_cmd(web, stack) == (
-        "if [ -f '/mnt/user/appdata/Stack Delta/.env' ]; then "
-        "set -- --env-file '/mnt/user/appdata/Stack Delta/.env'; "
-        "else set --; fi && "
-        "cd '/mnt/user/appdata/Stack Delta' && "
-        'docker compose "$@" -p stack-delta '
-        "-f '/mnt/user/appdata/Stack Delta/docker-compose.yml' pull web && "
-        'docker compose "$@" -p stack-delta '
-        "-f '/mnt/user/appdata/Stack Delta/docker-compose.yml' up -d web"
-    )
-
-
 def test_container_update_template_uses_unraid_script():
     assert actions.container_update_cmd(PREVIEW, None) == (
         "/usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container webstack-preview"
-    )
-
-
-def test_container_update_without_a_folder_is_plain_compose():
-    """No compose.manager folder: no .env to look for and nowhere to `cd` to.
-    And, same reason as in `_plain_compose_cmd`, a double space inside a
-    config-file path must survive -- the command is joined from parts."""
-    odd = Stack(name="odd", manager_name="", folder="", autostart=False, present=True, running=1,
-                config_files=("/tmp/a  b.yml",), containers=())
-    web = Container("odd-web-1", "running", "img", "odd", "web")
-    assert actions.container_update_cmd(web, odd) == (
-        "docker compose -p odd -f '/tmp/a  b.yml' pull web && "
-        "docker compose -p odd -f '/tmp/a  b.yml' up -d web"
     )

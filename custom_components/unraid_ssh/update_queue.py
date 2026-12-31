@@ -35,7 +35,8 @@ def launch_command(job: dict) -> str:
     """Atomic remote admission. Reissuing this command never runs a job twice.
 
     Status writes use rename. No user-supplied name becomes a path or shell
-    syntax. The command/result output stays out of HA attributes and logs.
+    syntax. The output goes to a root-only log on the server, never into HA
+    attributes or logs.
     """
     path = shlex.quote(job_path(job["id"]))
     phase = "pulling" if job["compose"] else "updating"
@@ -51,7 +52,7 @@ def launch_command(job: dict) -> str:
     )
     return (f"umask 077; mkdir -p /run/unraid-ssh-update-jobs && "
             f"if mkdir {path} 2>/dev/null; then printf 'preparing\\n' > {path}/status; "
-            f"nohup sh -c {shlex.quote(script)} </dev/null >/dev/null 2>&1 & fi")
+            f"nohup sh -c {shlex.quote(script)} </dev/null >{path}/log 2>&1 & fi")
 
 
 def status_command(job: dict) -> str:
@@ -187,12 +188,14 @@ class UpdateQueue:
                     await self.fast.async_request_refresh()
                     await self.updates.async_request_refresh()
                     job.update(state="failed", finished_at=now(),
-                               last_error="Update fehlgeschlagen. Weitere Aufträge laufen weiter. Unraid prüfen und Update erneut starten.")
+                               last_error=f"Update fehlgeschlagen. Weitere Aufträge laufen weiter. Grund steht auf Unraid in {job_path(job['id'])}/log.")
                 elif phase == "verifying":
                     job["state"] = "verifying"
                     await self.changed()
-                    await self.fast.async_request_refresh()
-                    await self.updates.async_request_refresh()
+                    # Not async_request_refresh: its debouncer may skip the poll,
+                    # and the old digest would then count as a failed update.
+                    await self.fast.async_refresh()
+                    await self.updates.async_refresh()
                     if not self.fast.last_update_success or not self.updates.last_update_success or {"docker", "compose", "stacks"} & self.fast.data.unconfirmed:
                         raise actions.ActionError("Prüfung nicht erreichbar. Auftrag bleibt aktiv; Verbindung prüfen.")
                     container = find_container_by_key(self.fast.data, job["key"])

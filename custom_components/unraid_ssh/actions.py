@@ -37,51 +37,40 @@ def container_stop_cmd(name: str) -> str:
 
 
 def container_update_cmd(container: Container, stack: Stack | None) -> str:
-    """Compose: pull + recreate exactly this service with the files the running
-    stack uses. Template container: Unraid's own update script.
-
-    Why the config files from `compose ls` and not the folder: the running stack
-    must not be reconfigured (spec, section 6). `pull` / `up -d <service>` with
-    exactly the files it was started from replaces only that one service.
-
-    Why the positional parameters and not a variable: the `--env-file` argument
-    is optional, so it has to expand to *nothing* when there is no `.env`. A
-    shell variable can only do that unquoted (`$E`), and unquoted means a folder
-    with a space splits into two words -- this runs as root over SSH. `set --`
-    plus `"$@"` is the POSIX way: quoted, and still zero words when empty.
-
-    A compose stack without config files cannot be updated this way at all --
-    `docker compose -p X pull svc` without any `-f` answers "no configuration
-    file provided". `model.container_updatable` is what keeps that command from
-    ever being offered; this builder stays a pure string function.
-    """
+    """Compose: pull + recreate exactly this service. Template container:
+    Unraid's own update script."""
     if stack is None or not container.service:
         return f"{UPDATE_CONTAINER_SH} {_q(container.name)}"
-    compose, prefix, service = _container_compose_context(container, stack)
-    return f"{prefix}{compose} pull {service} && {compose} up -d {service}"
-
-
-def _container_compose_context(container: Container, stack: Stack) -> tuple[str, str, str]:
-    parts = ["docker", "compose"]
-    if stack.folder:
-        parts.append('"$@"')
-    parts += ["-p", _q(stack.name)]
-    for path in stack.config_files:
-        parts += ["-f", _q(path)]
-    compose = " ".join(parts)
-    prefix = ""
-    if stack.folder:
-        folder = stack.folder.rstrip("/")
-        env = _q(f"{folder}/.env")
-        prefix = (f"if [ -f {env} ]; then set -- --env-file {env}; else set --; fi && "
-                  f"cd {_q(folder)} && ")
-    return compose, prefix, _q(container.service)
+    return " && ".join(container_update_phases(container, stack))
 
 
 def container_update_phases(container: Container, stack: Stack) -> tuple[str, str]:
-    """Structured phases: never parse a shell-quoted command to split it."""
-    compose, prefix, service = _container_compose_context(container, stack)
-    return f"{prefix}{compose} pull {service}", f"{prefix}{compose} up -d {service}"
+    """Structured phases: never parse a shell-quoted command to split it.
+
+    Compose files and `.env` come from the labels Compose stamped on this very
+    container. `compose ls` merges the files of all containers of a project,
+    including ones that no longer exist, and the Compose Manager may keep the
+    `.env` outside the stack folder (`envpath`).
+
+    `set --` plus `"$@"` keeps paths with spaces whole and still expands to
+    nothing without an `.env`; `set -f` stops globbing while the comma lists
+    are split. `--no-deps`: a database next to it must not be recreated.
+    """
+    name = _q(container.name)
+
+    def label(key: str) -> str:
+        fmt = _q('{{index .Config.Labels "com.docker.compose.project.%s"}}' % key)
+        return f"$(docker inspect --format {fmt} {name})"
+
+    prefix = (
+        f"files={label('config_files')} && envs={label('environment_file')} && "
+        "set -f && set -- && IFS=, && "
+        'for f in $envs; do set -- "$@" --env-file "$f"; done && '
+        'for f in $files; do set -- "$@" -f "$f"; done && unset IFS && '
+    )
+    compose = f'docker compose "$@" -p {_q(stack.name)}'
+    service = _q(container.service)
+    return f"{prefix}{compose} pull {service}", f"{prefix}{compose} up -d --no-deps {service}"
 
 
 # --- compose stacks -----------------------------------------------------------------

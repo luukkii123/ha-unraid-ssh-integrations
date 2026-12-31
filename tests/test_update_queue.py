@@ -26,8 +26,8 @@ def fixture(count=3, failed=None):
     containers = [Container(f'c{i}', 'running', 'example/app', None, None) for i in range(count)]
     client = SimpleNamespace(run=AsyncMock(return_value=CommandResult(0, 'verifying', '')))
     fast = SimpleNamespace(data=Snapshot(None, (), (), None, None, None, None, (), (), (), tuple(containers), (), frozenset()), client=client,
-                           last_update_success=True, async_request_refresh=AsyncMock())
-    updates = SimpleNamespace(last_update_success=True, async_request_refresh=AsyncMock(),
+                           last_update_success=True, async_request_refresh=AsyncMock(), async_refresh=AsyncMock())
+    updates = SimpleNamespace(last_update_success=True, async_request_refresh=AsyncMock(), async_refresh=AsyncMock(),
         data=SimpleNamespace(images={c.name: ImageStatus(c.name,'example/app','sha256:a','sha256:a',False) for c in containers}))
     hass = SimpleNamespace(async_create_background_task=lambda coro, name: asyncio.create_task(coro))
     queue = q.UpdateQueue(hass, None, fast, updates, Store())
@@ -157,25 +157,54 @@ def test_repeated_batch_does_not_requeue_terminal_members_while_tail_runs():
     asyncio.run(scenario())
 
 
-def test_compose_phase_builder_does_not_split_quoted_path_contents(tmp_path,monkeypatch):
-    import time
+@pytest.mark.parametrize('env_file', [True, False])
+def test_update_uses_the_files_recorded_on_the_container(tmp_path, env_file):
+    """Real shell: `.env` outside the stack folder, odd paths, stale files in `compose ls`."""
+    import json, os
     from unraid_ssh.model import Stack
-    folder=tmp_path/'folder && docker compose odd'
-    folder.mkdir()
-    (folder/'.env').write_text('DEMO=yes\n')
-    config=folder/'compose && docker compose file.yaml'
-    config.write_text('fixture')
-    calls=tmp_path/'calls.jsonl'
-    docker=tmp_path/'docker'
-    # argv is captured exactly, including paths with shell-looking delimiters.
-    docker.write_text('#!/usr/bin/env python3\nimport sys,json\nwith open('+repr(str(calls))+',"a") as f:f.write(json.dumps(sys.argv[1:])+"\\n")\n')
+    odd = tmp_path/'folder && docker * odd'
+    files = f'{odd}/compose.yml,{odd}/over ride.yml'
+    env = f'{odd}/private.env' if env_file else ''
+    calls = tmp_path/'calls.jsonl'
+    docker = tmp_path/'docker'
+    docker.write_text(f"""#!/usr/bin/env python3
+import sys, json
+a = sys.argv[1:]
+if a[0] == 'inspect':
+    assert a[-1] == 'web'
+    print({env!r} if 'environment_file' in a[2] else {files!r})
+else:
+    open({str(calls)!r}, 'a').write(json.dumps(a) + '\\n')
+""")
     docker.chmod(0o755)
-    c=Container('web','running','example/app','project','svc && strange',replica=1)
-    stack=Stack('project','project',str(folder),False,True,1,(str(config),),(c,))
-    pull,recreate=q.actions.container_update_phases(c,stack)
-    import os,json
-    env={**os.environ,'PATH':str(tmp_path)+':'+os.environ['PATH']}
-    for cmd in [pull,recreate]:subprocess.run(['sh','-c',cmd],env=env,check=True,capture_output=True)
-    recorded=[json.loads(line) for line in calls.read_text().splitlines()]
-    assert recorded==[['compose','--env-file',str(folder/'.env'),'-p','project','-f',str(config),'pull','svc && strange'],
-                      ['compose','--env-file',str(folder/'.env'),'-p','project','-f',str(config),'up','-d','svc && strange']]
+    c = Container('web', 'running', 'example/app', 'project', 'svc && strange', replica=1)
+    stack = Stack('project', 'project', '/stack/folder', False, True, 1, ('/gone/docker-compose.yml',), (c,))
+    path = {**os.environ, 'PATH': f"{tmp_path}:{os.environ['PATH']}"}
+    for cmd in q.actions.container_update_phases(c, stack):
+        subprocess.run(['sh', '-c', cmd], env=path, check=True, capture_output=True)
+    head = ['compose', *(['--env-file', env] if env else []), '-f', f'{odd}/compose.yml', '-f', f'{odd}/over ride.yml', '-p', 'project']
+    assert [json.loads(line) for line in calls.read_text().splitlines()] == [
+        [*head, 'pull', 'svc && strange'], [*head, 'up', '-d', '--no-deps', 'svc && strange']]
+
+
+def test_verification_polls_even_when_the_debouncer_would_skip():
+    async def scenario():
+        queue, containers = fixture(1)
+        stale = queue.updates.data.images['c0']
+        queue.updates.data.images['c0'] = ImageStatus('c0', 'example/app', 'sha256:a', 'sha256:b', True)
+        queue.updates.async_refresh.side_effect = lambda: queue.updates.data.images.update(c0=stale)
+        await queue.enqueue(containers)
+        await queue.run()
+        assert queue.jobs[0]['state'] == 'completed'
+    asyncio.run(scenario())
+
+
+def test_failed_job_names_a_log_that_holds_the_reason(tmp_path, monkeypatch):
+    import time
+    monkeypatch.setattr(q, 'job_path', lambda job: str(tmp_path/job))
+    subprocess.run(['sh', '-c', q.launch_command({'id': 'j', 'compose': False, 'command': 'echo reason >&2; false'})], check=True)
+    for _ in range(100):
+        if (tmp_path/'j'/'status').read_text().startswith('failed'): break
+        time.sleep(.01)
+    assert (tmp_path/'j'/'log').read_text() == 'reason\n'
+    assert (tmp_path/'j'/'log').stat().st_mode & 0o077 == 0

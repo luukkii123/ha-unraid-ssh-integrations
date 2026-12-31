@@ -302,3 +302,8 @@ Entitäten unverändert. Integrations-Runner 4/4 Suites grün (HA 2026.7.0 und
   durchsuchen bei jedem Zugriff alle geladenen Module nach dem Aufrufer, auch
   wenn er längst gemeldet ist. Beides läuft deshalb nur über
   `devices.device_info_fields` und `devices.device_belongs_only_to`.
+- **Container-Update (0.11.2):** Compose-Dateien und `.env` kommen aus den Labels des
+  Containers, nicht aus `compose ls` und dem Stack-Ordner: Der Compose Manager kann
+  die `.env` woanders ablegen (`envpath`), und `compose ls` nennt auch Dateien alter
+  Container. Die Ausgabe eines Auftrags liegt bis zum Neustart des Servers in
+  `/run/unraid-ssh-update-jobs/<id>/log`.
